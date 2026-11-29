@@ -247,6 +247,7 @@
             <a class="export-dropdown-item" href="/api/session/{{ session.id }}/export-otio">OpenTimelineIO (.otio)</a>
             <a class="export-dropdown-item" href="/api/session/{{ session.id }}/export-fcpxml">Final Cut Pro (.fcpxml)</a>
             <a class="export-dropdown-item" href="/api/session/{{ session.id }}/export-reaper">Reaper (.rpp)</a>
+            <button class="export-dropdown-item" data-audio-export="{{ session.id }}" onclick="audioExportClick('{{ session.id }}')">Multitrack audio (.mka)</button>
           </div>
         </div>
         {% endif %}
@@ -661,6 +662,76 @@ async function startExport(sessionId) {
   }
   pollSessionProcessing(sessionId);
 }
+
+// ── Multitrack audio export ──────────────────────────────────────
+// Own button state and poll (separate from the grid export): click starts the
+// export, then the same item becomes a download link once the file is ready.
+
+function _audioExportBtn(sessionId) {
+  return document.querySelector(`[data-audio-export="${sessionId}"]`);
+}
+
+function _setAudioExportState(sessionId, status, path, size_mb, pct) {
+  const btn = _audioExportBtn(sessionId);
+  if (!btn) return;
+  btn.dataset.state = status;
+  btn.dataset.path = path || '';
+  if (status === 'processing') {
+    btn.textContent = pct > 0 ? `Exporting audio… ${pct}%` : 'Exporting audio…';
+  } else if (status === 'ready') {
+    btn.textContent = `Download multitrack audio (${size_mb} MB)`;
+  } else if (status === 'failed') {
+    btn.textContent = 'Audio export failed — retry';
+  } else {
+    btn.textContent = 'Multitrack audio (.mka)';
+  }
+}
+
+async function _pollAudioExport(sessionId) {
+  try {
+    const r = await fetch(`/api/session/${sessionId}/export-audio-status`);
+    if (r.ok) {
+      const { status, path, size_mb, pct } = await r.json();
+      _setAudioExportState(sessionId, status, path, size_mb, pct);
+      if (status === 'processing') setTimeout(() => _pollAudioExport(sessionId), 2500);
+      return;
+    }
+  } catch (e) {}
+  setTimeout(() => _pollAudioExport(sessionId), 5000);
+}
+
+async function audioExportClick(sessionId) {
+  const btn = _audioExportBtn(sessionId);
+  if (!btn) return;
+  if (btn.dataset.state === 'ready' && btn.dataset.path) {
+    window.location.href = '/download/' + btn.dataset.path;
+    return;
+  }
+  if (btn.dataset.state === 'processing') return;
+  _setAudioExportState(sessionId, 'processing');
+  try {
+    const r = await fetch(`/api/session/${sessionId}/export-audio`, { method: 'POST' });
+    if (!r.ok) {
+      _setAudioExportState(sessionId, 'idle');
+      alert('No audio recordings to export.');
+      return;
+    }
+  } catch (e) {
+    _setAudioExportState(sessionId, 'idle');
+    return;
+  }
+  _pollAudioExport(sessionId);
+}
+
+// Pick up an export that's running or already finished from before page load.
+document.querySelectorAll('[data-audio-export]').forEach(btn => {
+  const id = btn.dataset.audioExport;
+  fetch(`/api/session/${id}/export-audio-status`).then(r => r.ok ? r.json() : null).then(j => {
+    if (!j) return;
+    _setAudioExportState(id, j.status, j.path, j.size_mb, j.pct);
+    if (j.status === 'processing') _pollAudioExport(id);
+  }).catch(() => {});
+});
 
 let _pendingDelete = null;
 
