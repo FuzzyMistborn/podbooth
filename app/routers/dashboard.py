@@ -22,8 +22,11 @@ logger = logging.getLogger(__name__)
 from app.config import settings, ASSET_VERSION, APP_VERSION
 from app.auth import require_host
 from app.routers.cloudsync import cloud_upload_enabled
+from app.routers.export import _resolve_runs
 
-_VALID_MEDIA_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(wav|mp4|txt)$")
+_VALID_MEDIA_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(wav|mp4|mka|txt)$")
+
+AUDIO_EXPORT_NAME = "audio_multitrack.mka"
 
 _export_tasks: set[str] = set()          # session IDs currently exporting
 _export_task_refs: set[asyncio.Task] = set()  # keep tasks alive
@@ -356,6 +359,32 @@ async def _run_grid_export(session_id: str, video_groups: list[list[Path]], outp
             _export_failures.add(session_id)
 
 
+def _parse_progress_file(progress_path: Path) -> tuple[float, float]:
+    """(out_time_us, speed) from an ffmpeg `-progress` file; zeros if unreadable."""
+    out_time_us = 0.0
+    speed = 0.0
+    try:
+        if progress_path.exists():
+            for line in progress_path.read_text().splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    v = v.strip()
+                    if k == "out_time_us":
+                        try:
+                            out_time_us = float(v)
+                        except ValueError:
+                            pass
+                    elif k == "speed":
+                        try:
+                            speed = float(v.rstrip("x"))
+                        except ValueError:
+                            pass
+    except Exception:
+        pass
+    return out_time_us, speed
+
+
 @router.get("/api/session/{session_id}/export-progress")
 async def grid_export_progress(session_id: str, _: None = Depends(require_host)):
     session = get_session(session_id)
@@ -373,28 +402,7 @@ async def grid_export_progress(session_id: str, _: None = Depends(require_host))
     total_duration = info["total"]
     progress_path = Path(info["file"])
 
-    out_time_us = 0.0
-    speed = 0.0
-    try:
-        if progress_path.exists():
-            content = progress_path.read_text()
-            for line in content.splitlines():
-                if "=" in line:
-                    k, v = line.split("=", 1)
-                    k = k.strip()
-                    v = v.strip()
-                    if k == "out_time_us":
-                        try:
-                            out_time_us = float(v)
-                        except ValueError:
-                            pass
-                    elif k == "speed":
-                        try:
-                            speed = float(v.rstrip("x"))
-                        except ValueError:
-                            pass
-    except Exception:
-        pass
+    out_time_us, speed = _parse_progress_file(progress_path)
 
     out_time_s = out_time_us / 1_000_000
     pct = 0.0
@@ -482,6 +490,164 @@ async def grid_export_status(session_id: str, _: None = Depends(require_host)):
             "status": "ready",
             "path": str(output_path.relative_to(recordings_path)),
             "size_mb": size_mb,
+        })
+    return JSONResponse({"status": "idle"})
+
+
+# ── Multitrack audio export ───────────────────────────────────────────────────
+# One lossless FLAC stream per participant in a Matroska file, all the same
+# length and positioned on the shared session timeline (take start times from
+# recording_metadata.json, the same source the Reaper/OTIO/FCPXML exports use),
+# so the host can drop it into a DAW and only nudge residual clock skew.
+
+def _audio_key(session_id: str) -> str:
+    # Own key so an audio export and a grid export don't block each other.
+    return f"{session_id}:audio"
+
+
+async def _collect_audio_groups(session) -> list[tuple[str, list[tuple[Path, float, float]]]]:
+    """[(participant, [(wav_path, offset_s, duration_s), ...]), ...]
+
+    offset_s is the take's start relative to the earliest take in the session.
+    Participants with no audio on disk are skipped."""
+    runs = await _resolve_runs(session)
+    audio_runs = [r for r in runs if "audio" in r["tracks"] and r["tracks"]["audio"]["path"].exists()]
+    if not audio_runs:
+        return []
+    base_ms = min(r["start_ms"] for r in audio_runs)
+    by_participant: dict[str, list[tuple[Path, float, float]]] = {}
+    for r in audio_runs:
+        t = r["tracks"]["audio"]
+        offset_s = max(0.0, (r["start_ms"] - base_ms) / 1000.0)
+        by_participant.setdefault(r["participant"], []).append((t["path"], offset_s, t["duration_s"]))
+    groups = []
+    for name, takes in by_participant.items():
+        takes.sort(key=lambda t: t[1])
+        groups.append((name, takes))
+    return groups
+
+
+def _build_audio_export_cmd(
+    groups: list[tuple[str, list[tuple[Path, float, float]]]],
+    output_path: Path,
+) -> tuple[list[str], float]:
+    """ffmpeg command writing one FLAC stream per participant, plus the total
+    duration. Each take is delayed to its timeline offset; a participant's takes
+    are summed (they don't overlap, so a rejoin gap is just silence), and every
+    track is padded to the same length."""
+    total = max((off + dur for _, takes in groups for _, off, dur in takes), default=0.0)
+    cmd = ["ffmpeg", "-y"]
+    for _, takes in groups:
+        for path, _, _ in takes:
+            cmd += ["-i", str(path)]
+
+    fc = []
+    idx = 0
+    for g, (_, takes) in enumerate(groups):
+        labels = []
+        for _, off, _ in takes:
+            chain = "aresample=48000:async=1:first_pts=0"
+            ms = round(off * 1000)
+            if ms > 0:
+                chain += f",adelay={ms}:all=1"
+            fc.append(f"[{idx}:a]{chain}[t{idx}]")
+            labels.append(f"[t{idx}]")
+            idx += 1
+        if len(labels) == 1:
+            src = labels[0]
+            fc.append(f"{src}apad=whole_dur={total:.3f}[a{g}]")
+        else:
+            fc.append(
+                f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:dropout_transition=0:duration=longest,"
+                f"apad=whole_dur={total:.3f}[a{g}]"
+            )
+
+    cmd += ["-filter_complex", ";".join(fc)]
+    for g in range(len(groups)):
+        cmd += ["-map", f"[a{g}]"]
+    cmd += ["-t", f"{total:.3f}", "-c:a", "flac", "-sample_fmt", "s16"]
+    for g, (name, _) in enumerate(groups):
+        cmd += [f"-metadata:s:a:{g}", f"title={name}"]
+    cmd += [str(output_path)]
+    return cmd, total
+
+
+async def _run_audio_export(session_id: str, groups, output_path: Path):
+    key = _audio_key(session_id)
+    progress_file = Path(f"/tmp/pb_progress_{session_id}_audio")
+    tmp_output_path = output_path.with_name(output_path.stem + ".tmp" + output_path.suffix)
+    _export_failures.discard(key)
+    ok = False
+    try:
+        cmd, total = _build_audio_export_cmd(groups, tmp_output_path)
+        cmd = [cmd[0], cmd[1], "-progress", str(progress_file)] + cmd[2:]
+        _export_progress[key] = {"start": time.time(), "total": total, "file": str(progress_file)}
+        returncode, _, stderr = await run_subprocess(niced(cmd), settings.ffmpeg_timeout_s, "audio_export")
+        if returncode != 0:
+            logger.error("Audio export failed (%s): %s", session_id, stderr.decode()[-2000:])
+        elif not tmp_output_path.exists() or tmp_output_path.stat().st_size == 0:
+            logger.error("Audio export produced no output (%s)", session_id)
+        else:
+            tmp_output_path.replace(output_path)
+            ok = True
+    except Exception as e:
+        logger.error("Audio export error (%s): %s", session_id, e)
+    finally:
+        tmp_output_path.unlink(missing_ok=True)
+        progress_file.unlink(missing_ok=True)
+        _export_progress.pop(key, None)
+        _export_tasks.discard(key)
+        if not ok:
+            _export_failures.add(key)
+
+
+@router.post("/api/session/{session_id}/export-audio")
+async def start_audio_export(session_id: str, _: None = Depends(require_host)):
+    session = get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    key = _audio_key(session_id)
+    if key in _export_tasks:
+        return JSONResponse({"status": "processing"})
+
+    groups = await _collect_audio_groups(session)
+    if not groups:
+        raise HTTPException(status_code=400, detail="No audio recordings to export")
+
+    output_path = Path(settings.recordings_dir) / session.dir_name / AUDIO_EXPORT_NAME
+    output_path.unlink(missing_ok=True)
+
+    _export_tasks.add(key)
+    task = asyncio.create_task(_run_audio_export(session_id, groups, output_path))
+    _export_task_refs.add(task)
+    task.add_done_callback(_export_task_refs.discard)
+    return JSONResponse({"status": "processing"})
+
+
+@router.get("/api/session/{session_id}/export-audio-status")
+async def audio_export_status(session_id: str, _: None = Depends(require_host)):
+    session = get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    key = _audio_key(session_id)
+    recordings_path = Path(settings.recordings_dir)
+    output_path = recordings_path / session.dir_name / AUDIO_EXPORT_NAME
+
+    if key in _export_tasks:
+        pct = 0.0
+        info = _export_progress.get(key)
+        if info and info["total"] > 0:
+            out_time_us, _speed = _parse_progress_file(Path(info["file"]))
+            pct = round(min(99.0, out_time_us / 1_000_000 / info["total"] * 100), 1)
+        return JSONResponse({"status": "processing", "pct": pct})
+    if key in _export_failures:
+        return JSONResponse({"status": "failed"})
+    if output_path.exists():
+        return JSONResponse({
+            "status": "ready",
+            "path": str(output_path.relative_to(recordings_path)),
+            "size_mb": round(output_path.stat().st_size / (1024 * 1024), 1),
         })
     return JSONResponse({"status": "idle"})
 
