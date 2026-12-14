@@ -1071,6 +1071,10 @@ function setupKeyboardShortcuts() {
         e.preventDefault();
         document.getElementById('btn-raise-hand')?.click();
         break;
+      case 'o':
+      case 'O':
+        if (IS_HOST) { e.preventDefault(); toggleTimerPopout(); }
+        break;
       case 't':
       case 'T':
         if (IS_HOST) { e.preventDefault(); document.getElementById('btn-timer')?.click(); }
@@ -1631,6 +1635,19 @@ function applyTimerCollapsed() {
   if (btnTimerCollapse) btnTimerCollapse.title = timerCollapsed ? 'Expand timer' : 'Collapse timer';
 }
 
+// O: pop the timer out, or dock it back if it's already out.
+function toggleTimerPopout() {
+  if (timerPopoutWin && !timerPopoutWin.closed) {
+    timerPopoutWin.close();
+    timerPopoutWatcher && clearInterval(timerPopoutWatcher);
+    timerPopoutWatcher = null;
+    timerPopoutWin = null;
+    timerBar?.classList.remove('popped-out');
+    return;
+  }
+  openTimerPopout();
+}
+
 function openTimerPopout() {
   if (timerPopoutWin && !timerPopoutWin.closed) {
     timerPopoutWin.focus();
@@ -1640,7 +1657,7 @@ function openTimerPopout() {
   // popout has its own UI and can drive this window's timer functions via
   // window.opener. All timer state stays here; the popout only renders
   // snapshots and calls back in.
-  const size = IS_HOST ? 'width=460,height=720' : 'width=420,height=300';
+  const size = IS_HOST ? 'width=480,height=620' : 'width=420,height=300';
   timerPopoutWin = window.open('/static/timer-popout.html', 'podbooth-timer-popout', `${size},menubar=no,toolbar=no,location=no,status=no`);
   if (!timerPopoutWin) { showToast('Pop-out blocked — allow pop-ups for this site'); return; }
 

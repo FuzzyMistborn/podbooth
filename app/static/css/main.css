@@ -1643,7 +1643,7 @@ body.no-mirror .participant-tile.local video { transform: none; }
   overflow: hidden;
 }
 .timer-topic-name {
-  font-size: 13px;
+  font-size: 17px;
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;
@@ -1658,7 +1658,7 @@ body.no-mirror .participant-tile.local video { transform: none; }
 }
 .timer-countdown {
   font-family: var(--font-mono);
-  font-size: 22px;
+  font-size: 28px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
@@ -1684,6 +1684,16 @@ body.no-mirror .participant-tile.local video { transform: none; }
 }
 .timer-eye-btn:hover { color: var(--text-2); }
 .timer-eye-btn svg { width: 15px; height: 15px; }
+/* Labelled so pop-out is findable among the other small icons. */
+.timer-popout-btn {
+  gap: 6px;
+  padding: 4px 9px;
+  font-size: 12px;
+  color: var(--text-2);
+  border: 1px solid rgba(255,255,255,0.14);
+}
+.timer-popout-btn:hover { color: var(--text); border-color: rgba(255,255,255,0.35); }
+.timer-bar.timer-collapsed .timer-popout-btn span { display: none; }
 .timer-eye-btn.inactive { opacity: 0.3; }
 #btn-timer-collapse svg { transition: transform 0.2s; }
 .timer-bar.timer-collapsed #btn-timer-collapse svg { transform: rotate(180deg); }
@@ -1692,17 +1702,17 @@ body.no-mirror .participant-tile.local video { transform: none; }
 .timer-bar.timer-collapsed .timer-progress-track { display: none !important; }
 .timer-bar.timer-collapsed { padding-top: 4px; padding-bottom: 4px; }
 .timer-notes-row {
-  font-size: 13px;
-  color: var(--text-2);
-  line-height: 1.45;
-  padding-left: 10px;
-  border-left: 2px solid rgba(255, 255, 255, 0.10);
+  font-size: 18px;
+  color: var(--text);
+  line-height: 1.5;
+  padding-left: 12px;
+  border-left: 2px solid rgba(255, 255, 255, 0.18);
   margin-left: 2px;
-  max-height: 100px;
+  max-height: min(240px, 35vh);
   overflow-y: auto;
 }
 .timer-notes-row .md-h3 {
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -1711,9 +1721,9 @@ body.no-mirror .participant-tile.local video { transform: none; }
 }
 .timer-notes-row .md-h3:first-child { margin-top: 0; }
 .timer-notes-row .md-h2 {
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 600;
-  color: var(--text-2);
+  color: var(--text);
   margin: 6px 0 2px;
 }
 .timer-notes-row .md-h2:first-child { margin-top: 0; }
@@ -1726,7 +1736,7 @@ body.no-mirror .participant-tile.local video { transform: none; }
   margin: 1px 0;
   list-style: circle;
 }
-.timer-notes-row li { margin: 1px 0; }
+.timer-notes-row li { margin: 2px 0; }
 .timer-notes-row p  { margin: 2px 0; }
 .timer-notes-row code { font-family: monospace; font-size: 0.9em; background: rgba(255,255,255,0.07); padding: 0 3px; border-radius: 2px; }
 .timer-progress-track {
@@ -3139,6 +3149,7 @@ kbd {
   font-size: 0.75rem;
 }
 
+
 /* ── Toolbar grouping + tooltip ──────────────────────────────── */
 .ctrl-sep {
   width: 1px;
@@ -3175,6 +3186,7 @@ kbd {
   line-height: 18px;
 }
 
+
 /* Chat is docked bottom-right; keep right-anchored popovers clear of its
    message box instead of covering the Send button. */
 body.chat-open .files-panel { right: 316px; }
@@ -3207,3 +3219,52 @@ body.chat-open .share-menu { right: 300px; }
 }
 .rec-indicator:hover::after,
 .rec-indicator.popover-open::after { opacity: 1; }
+
+/* Timer panel: a real, labelled pop-out button instead of a 14px glyph. */
+.timer-panel-actions { gap: 8px; }
+.timer-panel-popout-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: var(--text);
+  background: var(--bg-3);
+  border: 1px solid var(--text-3);
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.timer-panel-popout-btn svg { width: 16px; height: 16px; }
+.timer-panel-popout-btn:hover { border-color: var(--accent); background: rgba(232,93,0,0.12); }
+
+/* Timer panel scaled up to match the larger Pop out button / bar text. */
+.timer-panel { width: 420px; }
+.timer-panel-header { font-size: 13px; padding: 12px 16px 10px; }
+.timer-settings-toggle { padding: 5px; }
+.timer-settings-toggle svg { width: 18px; height: 18px; }
+.timer-thresholds { padding: 12px 16px; gap: 8px; }
+.timer-threshold-label, .timer-threshold-unit { font-size: 14px; }
+.timer-threshold-row input[type="number"] { width: 72px; padding: 5px 8px; font-size: 14px; }
+.timer-threshold-swatch { width: 10px; height: 10px; }
+.timer-queue-list { padding: 10px 16px; max-height: 240px; min-height: 44px; }
+.timer-queue-empty { font-size: 15px; padding: 6px 0; }
+.timer-queue-row { padding: 6px 8px; }
+.timer-queue-num { font-size: 13px; min-width: 20px; }
+.timer-queue-name { font-size: 15px; }
+.timer-queue-dur { font-size: 13px; }
+.timer-queue-edit svg { width: 16px; height: 16px; }
+.timer-queue-remove { font-size: 20px; }
+.timer-add-trigger { font-size: 14px; padding: 10px 16px; }
+.timer-add-form { padding: 8px 16px 12px; }
+.timer-add-form input, .timer-add-form textarea { font-size: 14px; padding: 8px 10px; }
+.timer-add-form textarea { min-height: 64px; }
+.btn-timer-cancel-btn, .btn-timer-add-btn { font-size: 14px; padding: 7px 14px; }
+.timer-controls-row { padding: 12px 16px; }
+.timer-ctrl-btn { font-size: 14px; padding: 7px 14px; }
+.timer-ctrl-btn.timer-icon-btn { padding: 8px 12px; }
+.timer-ctrl-btn.timer-icon-btn svg { width: 18px; height: 18px; }
+.timer-add-trigger { color: var(--text-2); }

@@ -16,13 +16,16 @@
   #app { height:100%; display:flex; flex-direction:column; }
 
   /* ── Display ── */
-  #display { flex:none; text-align:center; padding:14px 16px 10px; transition:background .3s; }
+  #display { flex:none; position:relative; text-align:center; padding:14px 16px 10px; transition:background .3s; }
+  #dock { position:absolute; z-index:2; top:8px; right:8px; background:rgba(0,0,0,.3); color:var(--text);
+    border:1px solid rgba(255,255,255,.2); border-radius:5px; font:inherit; font-size:12px; padding:3px 9px; cursor:pointer; }
+  #dock:hover { background:rgba(0,0,0,.5); }
   #display.green  { background:rgba(34,197,94,.16); }
   #display.yellow { background:rgba(234,179,8,.20); }
   #display.red    { background:rgba(239,68,68,.22); }
   #display.expired { animation: flash 1.4s ease-in-out infinite; }
   @keyframes flash { 0%,100% { background:rgba(239,68,68,.16); } 50% { background:rgba(239,68,68,.40); } }
-  #topic { font-size:18px; opacity:.9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-height:1.3em; }
+  #topic { padding:0 56px; font-size:22px; line-height:1.25; opacity:.95; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; min-height:1.25em; }
   #count { font-size:64px; font-weight:700; line-height:1.1; font-variant-numeric:tabular-nums; }
   #progress { height:4px; background:rgba(255,255,255,.08); border-radius:2px; margin-top:8px; overflow:hidden; }
   #progress > div { height:100%; width:0; background:currentColor; transition:width 1s linear; }
@@ -42,13 +45,14 @@
 
   /* ── Scrolling body: notes + queue ── */
   #scroll { flex:1 1 auto; min-height:0; overflow-y:auto; padding:10px 16px 16px; }
-  #notes { line-height:1.5; opacity:.88; margin-bottom:12px; }
+  #notes { font-size:20px; line-height:1.5; margin-bottom:14px; }
   #notes:empty { display:none; }
   #notes strong { color:#fff; }
-  #notes ul { margin:4px 0; padding-left:20px; }
+  #notes li { margin:3px 0; }
+  #notes ul { margin:4px 0; padding-left:24px; }
   #notes p { margin:4px 0; }
   .md-h2 { font-weight:700; font-size:1.05em; margin-top:6px; }
-  .md-h3 { font-weight:600; margin-top:4px; }
+  .md-h3 { font-weight:600; font-size:.8em; text-transform:uppercase; letter-spacing:.05em; opacity:.7; margin-top:4px; }
 
   #hostArea { display:none; }
   #hostArea.host { display:block; }
@@ -96,6 +100,7 @@
 <body>
 <div id="app">
   <div id="display" class="green">
+    <button id="dock" title="Close this window and put the timer back in the studio [O]">Dock</button>
     <div id="topic"></div>
     <div id="count">--:--</div>
     <div id="progress"><div></div></div>
@@ -312,8 +317,13 @@ for (const id of ['t-yellow', 't-red']) {
   });
 }
 
+$('dock').onclick = () => window.close();
+
 // Same shortcuts as the studio window, active whenever focus isn't in a field
 document.addEventListener('keydown', e => {
+  if (e.key.toLowerCase() === 'o' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest('input, textarea')) {
+    e.preventDefault(); window.close(); return;
+  }
   if (!snap?.isHost || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.target.closest('input, textarea')) return;
   const map = { p: 'b-ss', n: 'b-skip', '+': 'b-p30', '=': 'b-p30', '0': 'b-stop' };

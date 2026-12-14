@@ -133,6 +133,7 @@
           <tr><td><kbd>M</kbd></td><td>Stamp topic marker <span class="shortcut-note">(recording)</span></td></tr>
           {% if is_host %}<tr><td><kbd>R</kbd></td><td>Start / stop recording</td></tr>{% endif %}
           {% if is_host %}<tr><td><kbd>T</kbd></td><td>Toggle timer queue</td></tr>{% endif %}
+          {% if is_host %}<tr><td><kbd>O</kbd></td><td>Pop out / dock timer</td></tr>{% endif %}
         </tbody>
       </table>
     </div>
@@ -185,12 +186,13 @@
             <line x1="3" y1="15" x2="21" y2="15"/>
           </svg>
         </button>
-        <button class="timer-eye-btn" id="btn-timer-popout" title="Pop out timer">
+        <button class="timer-eye-btn timer-popout-btn" id="btn-timer-popout" title="Pop out timer [O]">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
             <polyline points="15 3 21 3 21 9"/>
             <line x1="10" y1="14" x2="21" y2="3"/>
           </svg>
+          <span>Pop out</span>
         </button>
         <button class="timer-eye-btn" id="btn-timer-eye" title="Hide time">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -292,12 +294,13 @@
           <div class="timer-panel-header">
             <span>Timer Queue</span>
             <span class="timer-panel-actions">
-            <button class="timer-settings-toggle" id="btn-timer-popout-panel" title="Open timer in a pop-out window">
+            <button class="timer-panel-popout-btn" id="btn-timer-popout-panel" title="Open timer in a pop-out window [O]">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
                 <polyline points="15 3 21 3 21 9"/>
                 <line x1="10" y1="14" x2="21" y2="3"/>
               </svg>
+              <span>Pop out</span>
             </button>
             <button class="timer-settings-toggle" id="btn-timer-settings" title="Threshold settings">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
