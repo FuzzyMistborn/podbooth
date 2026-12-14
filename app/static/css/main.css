@@ -19,6 +19,12 @@
   --font-mono:  'Fira Code', monospace;
   --radius:     6px;
   --radius-lg:  12px;
+  /* Studio type scale — nothing in the studio goes below --fs-xs. */
+  --fs-xs: 12px;   /* chips, caps section headers, micro labels */
+  --fs-sm: 13px;   /* secondary text: status rows, stats, hints */
+  --fs-md: 14px;   /* controls: buttons, inputs, menu/list rows */
+  --fs-lg: 15px;   /* content: chat, files, alerts, notes */
+  --fs-xl: 18px;
 }
 
 html, body {
@@ -2991,6 +2997,84 @@ body.is-fullscreen.controls-peek .controls-bar {
 }
 
 /* ── Responsive: medium screens (≤ 1100px) ───────────────────── */
+/* ── Studio type scale pass ──────────────────────────────────────
+   Roles: caps section headers = xs mono; chips = xs mono; controls = md;
+   content = lg. Mono is for labels/data, UI font for readable text. */
+.files-panel-header, .timer-panel-header, .stats-panel-header, .alert-panel-header,
+.chat-header, .waitroom-header, .hand-queue-header,
+.device-dropdown-label, .rec-status-section-title, .stats-section-title {
+  font-size: var(--fs-xs);
+  font-family: var(--font-mono);
+  letter-spacing: 0.08em;
+}
+.files-take, .files-type, .files-badge, .host-badge, .latency-ms {
+  font-size: var(--fs-xs);
+}
+
+/* Tiles */
+.tile-label { font-size: var(--fs-md); padding: 4px 10px; }
+.empty-grid-msg { font-size: var(--fs-md); }
+
+/* Chat */
+.chat-msg-name { font-size: var(--fs-sm); }
+.chat-msg-text { font-size: var(--fs-lg); line-height: 1.5; }
+.chat-input-row input, .chat-input-row button { font-size: var(--fs-md); }
+.chat-input-row input { padding: 9px 11px; }
+.chat-panel { width: 340px; }
+.studio-layout.chat-open .video-grid { margin-right: 340px; }
+body.chat-open .files-panel { right: 356px; }
+body.chat-open .notes-panel { right: 340px; }
+body.chat-open .share-menu  { right: 340px; }
+
+/* Header */
+.session-title-label { font-size: var(--fs-md); }
+.latency-indicator { font-size: var(--fs-sm); }
+.latency-indicator svg { width: 14px; height: 14px; }
+.rec-indicator { font-size: var(--fs-md); }
+.rec-dot { width: 9px; height: 9px; }
+.shortcuts-popover-title { font-size: var(--fs-sm); }
+.shortcuts-table { font-size: var(--fs-md); }
+.shortcuts-trigger-label { font-size: var(--fs-sm); }
+
+/* Bottom bar */
+.btn-share, .btn-danger { font-size: var(--fs-md); padding: 8px 16px; }
+.record-btn, .pause-btn, .resume-btn, .stop-btn { font-size: var(--fs-sm); }
+.device-dropdown-item { font-size: var(--fs-md); padding-top: 9px; padding-bottom: 9px; }
+.device-dropdown-item .check { font-size: var(--fs-xs); }
+.alert-preset-btn { font-size: var(--fs-lg); }
+.alert-custom-row input, .alert-custom-row button { font-size: var(--fs-md); }
+.alert-panel { min-width: 340px; }
+.topic-popover input { font-size: var(--fs-md); }
+.topic-popover button { font-size: var(--fs-sm); }
+.toast { font-size: var(--fs-md); }
+.upload-banner { font-size: var(--fs-sm); }
+
+/* Files panel */
+.files-panel { min-width: 460px; padding: 14px 18px; max-height: min(420px, calc(100vh - 140px)); }
+.files-row { font-size: var(--fs-lg); padding-top: 7px; padding-bottom: 7px; }
+.files-participant { font-size: var(--fs-lg); }
+.files-size { font-size: var(--fs-sm); }
+.files-row a { font-size: var(--fs-md); }
+.files-empty { font-size: var(--fs-md); }
+
+/* Share menu */
+.share-menu { min-width: 440px; padding: 14px; gap: 14px; }
+.share-menu-label { font-size: var(--fs-xs); color: var(--text-2); letter-spacing: 0.06em; }
+.share-menu-row input { font-size: var(--fs-sm); padding: 8px 10px; }
+
+/* Waiting room + raised hands */
+.waitroom-panel, .hand-queue-panel { min-width: 340px; padding: 14px 18px; gap: 10px; }
+.waitroom-item { font-size: var(--fs-xl); gap: 14px; }
+.waitroom-admit, .waitroom-deny, .waitroom-dismiss { font-size: var(--fs-md); padding: 6px 14px; }
+.hand-queue-list { font-size: var(--fs-lg); }
+
+/* Status popovers */
+.rec-status-row { font-size: var(--fs-sm); padding: 4px 0; }
+.rec-status-popover { min-width: 210px; padding: 10px 14px; }
+.stats-row { font-size: var(--fs-sm); }
+.stats-label, .stats-val { font-size: var(--fs-sm); }
+.stats-empty { font-size: var(--fs-md); }
+
 @media (max-width: 1100px) {
   .controls-bar { padding: 0 14px; gap: 12px; }
   .controls-left { gap: 8px; }
@@ -3187,12 +3271,6 @@ kbd {
 }
 
 
-/* Chat is docked bottom-right; keep right-anchored popovers clear of its
-   message box instead of covering the Send button. */
-body.chat-open .files-panel { right: 316px; }
-body.chat-open .notes-panel { right: 300px; }
-body.chat-open .share-menu { right: 300px; }
-
 /* ── Studio header polish ────────────────────────────────────── */
 .host-badge {
   color: var(--accent);
@@ -3268,3 +3346,52 @@ body.chat-open .share-menu { right: 300px; }
 .timer-ctrl-btn.timer-icon-btn { padding: 8px 12px; }
 .timer-ctrl-btn.timer-icon-btn svg { width: 18px; height: 18px; }
 .timer-add-trigger { color: var(--text-2); }
+
+/* ── Studio consistency pass ─────────────────────────────────────
+   One spelling per role. Appended last so it wins over older rules.
+   - Section headers: xs, mono, uppercase, tracked, weight 500
+   - Buttons: UI font, md, weight 500 (REC/STOP stay mono caps — they're
+     status indicators, not plain buttons)
+   - Popovers/panels: bg-2, 1px --border, radius, same shadow
+   - Data fields (URLs) stay mono; everything readable is UI font */
+.files-panel-header, .timer-panel-header, .alert-panel-header, .stats-panel-header,
+.chat-header, .waitroom-header, .hand-queue-header, .notes-panel-header,
+.shortcuts-popover-title, .device-dropdown-label, .rec-status-section-title,
+.stats-section-title, .share-menu-label {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.notes-panel-header .notes-panel-title { font-size: inherit; }
+
+.btn-share, .btn-danger, .waitroom-admit, .waitroom-deny, .waitroom-dismiss,
+.timer-ctrl-btn, .timer-panel-popout-btn, .timer-popout-btn, .timer-add-trigger,
+.btn-timer-add-btn, .btn-timer-cancel-btn, .alert-preset-btn,
+.alert-custom-row button, .chat-input-row button, .topic-popover button,
+.notes-outline-btn {
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  letter-spacing: normal;
+}
+.timer-ctrl-btn.timer-icon-btn { font-size: var(--fs-md); }
+
+.shortcuts-table, .shortcuts-table td { font-size: var(--fs-md); }
+.waitroom-item { font-size: var(--fs-lg); }
+
+.share-menu, .notes-panel, .waitroom-panel, .hand-queue-panel,
+.rec-status-popover, .shortcuts-popover, .topic-popover {
+  background: var(--bg-2);
+  border-radius: var(--radius);
+}
+.share-menu, .notes-panel, .rec-status-popover, .shortcuts-popover, .topic-popover {
+  border: 1px solid var(--border);
+}
+.files-panel, .timer-panel, .alert-panel, .stats-panel, .share-menu, .notes-panel,
+.device-dropdown, .rec-status-popover, .shortcuts-popover, .topic-popover {
+  box-shadow: 0 4px 24px rgba(0,0,0,0.5);
+}
+.topic-popover input { background: var(--bg-2); }
+.waitroom-panel, .hand-queue-panel { box-shadow: 0 4px 24px rgba(0,0,0,0.5); }
