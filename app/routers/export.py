@@ -212,7 +212,35 @@ async def _resolve_runs(session) -> list[dict]:
                 "start_ms": normalize_start_ms(run.get("start_ms", 0)),
                 "tracks": resolved_tracks,
             })
+    _place_untimed_runs(result)
     return result
+
+
+def _name_key(participant: str) -> str:
+    """Recorded runs are named after the directory ("Alice_Smith"), local
+    uploads after the typed name ("Alice Smith"); this matches the two."""
+    return re.sub(r"[^a-z0-9]+", "_", participant.lower()).strip("_")[:40]
+
+
+def _place_untimed_runs(runs: list[dict]) -> None:
+    """Give runs with no start time (participant local uploads) a place on the
+    timeline. Left at 0 they become the timeline origin, pushing every timed run
+    out by the whole Unix epoch. A local backup usually covers the same stretch
+    as the recording, so it lines up with the participant's first take (or the
+    session start if they have none). It's also numbered after their recorded
+    takes, so it can't share a label or FCPXML asset key with one."""
+    timed = [r for r in runs if r["start_ms"]]
+    origin = min((r["start_ms"] for r in timed), default=0)
+    first_start: dict[str, float] = {}
+    last_take: dict[str, int] = {}
+    for r in timed:
+        key = _name_key(r["participant"])
+        first_start[key] = min(r["start_ms"], first_start.get(key, r["start_ms"]))
+        last_take[key] = max(r["take"], last_take.get(key, 0))
+    for r in sorted((r for r in runs if not r["start_ms"]), key=lambda r: r["take"]):
+        key = _name_key(r["participant"])
+        r["start_ms"] = first_start.get(key, origin)
+        r["take"] = last_take[key] = last_take.get(key, 0) + 1
 
 
 # ── OpenTimelineIO ────────────────────────────────────────────────────────────

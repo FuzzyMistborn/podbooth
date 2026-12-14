@@ -382,7 +382,10 @@ async def _save_run_metadata(
                 data = {}
 
         runs: list = data.setdefault("runs", [])
-        run = next((r for r in runs if r["slug"] == slug and r["take"] == take), None)
+        # Local uploads (no start time, epoch_ms=0) and recordings number their
+        # takes independently, so one must never be written into the other's run.
+        run = next((r for r in runs if r["slug"] == slug and r["take"] == take
+                    and bool(r.get("start_ms")) == bool(epoch_ms)), None)
         if run is None:
             run = {"participant": participant, "slug": slug, "take": take,
                    "start_ms": epoch_ms, "tracks": {}}
