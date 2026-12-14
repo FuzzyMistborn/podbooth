@@ -88,7 +88,6 @@
          data-session-id="{{ session.id }}"
          data-host-token="{{ session.host_token }}"
          data-has-files="{{ 'true' if session_files[session.id] else 'false' }}"
-         data-video-count="{{ session_video_count[session.id] }}"
          data-title="{{ session.title | lower }}"
          data-episode="{{ session.episode | lower }}"
          data-tags="{{ session.tags | join(',') | lower }}"
@@ -238,7 +237,7 @@
         <a href="/download-zip/{{ session.id }}" class="btn-secondary">Download All</a>
         <div class="export-split-btn">
           <div class="export-split-group">
-            <span class="btn-export-grid" style="cursor:default">Export for Editing</span>
+            <span class="btn-export" style="cursor:default">Export for Editing</span>
             <button class="export-split-caret" style="display:flex" onclick="toggleNleDropdown('{{ session.id }}', event)">
               <svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="0,0 5,6 10,0"/></svg>
             </button>
@@ -247,20 +246,29 @@
             <a class="export-dropdown-item" href="/api/session/{{ session.id }}/export-otio">OpenTimelineIO (.otio)</a>
             <a class="export-dropdown-item" href="/api/session/{{ session.id }}/export-fcpxml">Final Cut Pro (.fcpxml)</a>
             <a class="export-dropdown-item" href="/api/session/{{ session.id }}/export-reaper">Reaper (.rpp)</a>
-            <button class="export-dropdown-item" data-audio-export="{{ session.id }}" onclick="audioExportClick('{{ session.id }}')">Multitrack audio (.mka)</button>
           </div>
         </div>
         {% endif %}
-        {% if session_video_count[session.id] >= 2 %}
-        <div class="export-split-btn" data-session-id="{{ session.id }}">
+        {% set has_grid = files | selectattr("type", "equalto", "video") | map(attribute="participant") | unique | list | length >= 2 %}
+        {% set has_audio = files | selectattr("type", "equalto", "audio") | list | length > 0 %}
+        {% if has_grid or has_audio %}
+        <div class="export-split-btn" data-export-menu="{{ session.id }}">
           <div class="export-split-group">
-            <button class="btn-export-grid" data-session-id="{{ session.id }}" onclick="startExport('{{ session.id }}')">⊞ Export Grid</button>
-            <button class="export-split-caret" data-session-id="{{ session.id }}" style="display:none" onclick="toggleExportDropdown('{{ session.id }}', event)">
+            <button class="btn-export export-menu-toggle" onclick="toggleExportDropdown('{{ session.id }}', event)">
+              <span class="export-menu-label">Export</span>
               <svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="0,0 5,6 10,0"/></svg>
             </button>
           </div>
-          <div class="export-split-dropdown" data-session-id="{{ session.id }}" style="display:none">
-            <button class="export-dropdown-item" onclick="closeExportDropdown('{{ session.id }}'); startExport('{{ session.id }}')">Re-Export Grid</button>
+          {# Clicks inside stay inside, so progress and the download link remain visible #}
+          <div class="export-split-dropdown" style="display:none" onclick="event.stopPropagation()">
+            {% if has_grid %}
+            <button class="export-dropdown-item" data-export="grid" onclick="exportClick('{{ session.id }}', 'grid')">Grid video (.mp4)</button>
+            <button class="export-dropdown-item" data-re-export="grid" style="display:none" onclick="startExport('{{ session.id }}', 'grid')">Re-export grid</button>
+            {% endif %}
+            {% if has_audio %}
+            <button class="export-dropdown-item" data-export="audio" onclick="exportClick('{{ session.id }}', 'audio')">Multitrack audio (.mka)</button>
+            <button class="export-dropdown-item" data-re-export="audio" style="display:none" onclick="startExport('{{ session.id }}', 'audio')">Re-export audio</button>
+            {% endif %}
           </div>
         </div>
         {% endif %}
@@ -549,45 +557,48 @@ function _previewEsc(e) {
   if (e.key === 'Escape') closePreview();
 }
 
-// ── Grid export ──────────────────────────────────────────────────
+// ── Grid + multitrack audio export (the "Export" menu) ──────────
+// Each item starts its export, shows progress, then becomes the download link.
+// The menu button mirrors the running export so it's visible while closed.
 
-function _exportBtn(sessionId) {
-  return document.querySelector(`.btn-export-grid[data-session-id="${sessionId}"]`);
-}
-function _exportCaret(sessionId) {
-  return document.querySelector(`.export-split-caret[data-session-id="${sessionId}"]`);
-}
-function _exportDropdown(sessionId) {
-  return document.querySelector(`.export-split-dropdown[data-session-id="${sessionId}"]`);
+const EXPORTS = {
+  grid:  { idle: 'Grid video (.mp4)',       noun: 'grid',  start: 'export-grid',  status: 'export-status' },
+  audio: { idle: 'Multitrack audio (.mka)', noun: 'audio', start: 'export-audio', status: 'export-audio-status' },
+};
+
+function _exportMenu(sessionId) {
+  return document.querySelector(`[data-export-menu="${sessionId}"]`);
 }
 
-function _setExportState(sessionId, status, path, size_mb) {
-  const btn = _exportBtn(sessionId);
-  const caret = _exportCaret(sessionId);
-  const dropdown = _exportDropdown(sessionId);
-  if (!btn) return;
-  if (status === 'processing') {
-    btn.textContent = 'Exporting…';
-    btn.disabled = true;
-    if (caret) caret.style.display = 'none';
-    if (dropdown) dropdown.style.display = 'none';
-  } else if (status === 'ready') {
-    btn.textContent = `Grid (${size_mb} MB)`;
-    btn.disabled = false;
-    btn.onclick = () => { window.location.href = '/download/' + path; };
-    if (caret) caret.style.display = 'flex';
-  } else {
-    btn.textContent = '⊞ Export Grid';
-    btn.disabled = false;
-    btn.onclick = () => startExport(sessionId);
-    if (caret) caret.style.display = 'none';
-    if (dropdown) dropdown.style.display = 'none';
-  }
+function _setExportState(sessionId, kind, status, { path, size_mb, pct, remaining_s } = {}) {
+  const menu = _exportMenu(sessionId);
+  const item = menu?.querySelector(`[data-export="${kind}"]`);
+  if (!item) return;
+  const { idle, noun } = EXPORTS[kind];
+  const progress = (pct > 0 ? ` ${pct}%` : '') +
+    (remaining_s != null ? ` · ~${Math.round(remaining_s)}s left` : '');
+
+  item.dataset.state = status;
+  item.dataset.path = path || '';
+  item.dataset.size = size_mb ?? '';
+  item.disabled = status === 'processing';
+  if (status === 'processing') item.textContent = `Exporting ${noun}…${progress}`;
+  else if (status === 'ready') item.textContent = `Download ${noun} (${size_mb} MB)`;
+  else if (status === 'failed') item.textContent = `${idle} — failed, retry`;
+  else item.textContent = idle;
+  menu.querySelector(`[data-re-export="${kind}"]`).style.display = status === 'ready' ? '' : 'none';
+
+  const items = [...menu.querySelectorAll('[data-export]')];
+  const running = items.find(i => i.dataset.state === 'processing');
+  menu.querySelector('.export-menu-label').textContent =
+    running ? running.textContent
+    : items.some(i => i.dataset.state === 'failed') ? 'Export failed'
+    : 'Export';
 }
 
 function toggleExportDropdown(sessionId, event) {
   event.stopPropagation();
-  const dropdown = _exportDropdown(sessionId);
+  const dropdown = _exportMenu(sessionId)?.querySelector('.export-split-dropdown');
   if (!dropdown) return;
   const isOpen = dropdown.style.display !== 'none';
   closeAllDropdowns();
@@ -603,135 +614,74 @@ function toggleNleDropdown(sessionId, event) {
   if (!isOpen) dd.style.display = 'block';
 }
 
-function closeExportDropdown(sessionId) {
-  const dropdown = _exportDropdown(sessionId);
-  if (dropdown) dropdown.style.display = 'none';
-}
-
 // One-shot check (no self-scheduling — the shared pollSessionProcessing
 // loop below drives re-checks for every stage on one timer). Returns true if
 // an export is actively in progress.
 async function _checkExportProgress(sessionId) {
-  const btn = _exportBtn(sessionId);
-  if (!btn) return false;
-
-  try {
-    // Try to get detailed progress first
-    const pr = await fetch(`/api/session/${sessionId}/export-progress`);
-    if (pr.ok) {
-      const prog = await pr.json();
-      if (prog.active) {
-        let label = 'Exporting…';
-        if (prog.pct > 0) {
-          label = `Exporting… ${prog.pct}%`;
-          if (prog.speed > 0) label += ` · ${prog.speed}×`;
-          if (prog.remaining_s != null) label += ` · ~${Math.round(prog.remaining_s)}s left`;
-        }
-        btn.textContent = label;
-        return true;
+  const menu = _exportMenu(sessionId);
+  if (!menu) return false;
+  let active = false;
+  for (const item of menu.querySelectorAll('[data-export]')) {
+    const kind = item.dataset.export;
+    // A status read while a start request is in flight (or read before it)
+    // describes the previous export, so it mustn't be applied.
+    const seq = item.dataset.seq;
+    const stale = () => item.dataset.starting || item.dataset.seq !== seq;
+    if (stale()) { active = true; continue; }
+    try {
+      const r = await fetch(`/api/session/${sessionId}/${EXPORTS[kind].status}`);
+      if (!r.ok) throw new Error(r.status);
+      const info = await r.json();
+      if (info.status === 'processing' && kind === 'grid') {
+        // Grid progress (and time left) comes from its own endpoint.
+        const pr = await fetch(`/api/session/${sessionId}/export-progress`);
+        if (pr.ok) Object.assign(info, await pr.json());
       }
+      if (stale()) { active = true; continue; }
+      _setExportState(sessionId, kind, info.status, info);
+      if (info.status === 'processing') active = true;
+    } catch (e) {
+      // A failed poll mustn't strand a running export on "Exporting…".
+      if (item.dataset.state === 'processing') active = true;
     }
-  } catch (e) {}
-
-  // Fall back to plain status poll
-  try {
-    const r = await fetch(`/api/session/${sessionId}/export-status`);
-    if (!r.ok) return false;
-    const { status, path, size_mb } = await r.json();
-    _setExportState(sessionId, status, path, size_mb);
-  } catch (e) {}
-  return false;
+  }
+  return active;
 }
 
-async function startExport(sessionId) {
-  const btn = _exportBtn(sessionId);
-  if (!btn) return;
-  btn.textContent = 'Starting…';
-  btn.disabled = true;
-  try {
-    const r = await fetch(`/api/session/${sessionId}/export-grid`, { method: 'POST' });
-    if (!r.ok) {
-      _setExportState(sessionId, 'idle');
-      alert('Export failed to start.');
-      return;
-    }
-    _setExportState(sessionId, 'processing');
-  } catch (e) {
-    _setExportState(sessionId, 'idle');
+function exportClick(sessionId, kind) {
+  const item = _exportMenu(sessionId)?.querySelector(`[data-export="${kind}"]`);
+  if (!item) return;
+  if (item.dataset.state === 'ready') {
+    window.location.href = '/download/' + item.dataset.path;
     return;
   }
+  startExport(sessionId, kind);
+}
+
+async function startExport(sessionId, kind) {
+  const item = _exportMenu(sessionId)?.querySelector(`[data-export="${kind}"]`);
+  if (!item || item.dataset.starting) return;
+  const { state: prevState = 'idle', path, size } = item.dataset;
+  item.dataset.starting = '1';
+  item.dataset.seq = Number(item.dataset.seq || 0) + 1;
+  _setExportState(sessionId, kind, 'processing');
+  let error = null;
+  try {
+    const r = await fetch(`/api/session/${sessionId}/${EXPORTS[kind].start}`, { method: 'POST' });
+    if (!r.ok) {
+      const { detail } = await r.json().catch(() => ({}));
+      throw new Error(detail || `HTTP ${r.status}`);
+    }
+  } catch (e) {
+    error = e;
+  }
+  delete item.dataset.starting;
+  // On failure, put back what was there (a previous download may still exist);
+  // the poll below then corrects it against the server.
+  if (error) _setExportState(sessionId, kind, prevState, { path, size_mb: size });
   pollSessionProcessing(sessionId);
+  if (error) alert(`Export failed to start: ${error.message}`);
 }
-
-// ── Multitrack audio export ──────────────────────────────────────
-// Own button state and poll (separate from the grid export): click starts the
-// export, then the same item becomes a download link once the file is ready.
-
-function _audioExportBtn(sessionId) {
-  return document.querySelector(`[data-audio-export="${sessionId}"]`);
-}
-
-function _setAudioExportState(sessionId, status, path, size_mb, pct) {
-  const btn = _audioExportBtn(sessionId);
-  if (!btn) return;
-  btn.dataset.state = status;
-  btn.dataset.path = path || '';
-  if (status === 'processing') {
-    btn.textContent = pct > 0 ? `Exporting audio… ${pct}%` : 'Exporting audio…';
-  } else if (status === 'ready') {
-    btn.textContent = `Download multitrack audio (${size_mb} MB)`;
-  } else if (status === 'failed') {
-    btn.textContent = 'Audio export failed — retry';
-  } else {
-    btn.textContent = 'Multitrack audio (.mka)';
-  }
-}
-
-async function _pollAudioExport(sessionId) {
-  try {
-    const r = await fetch(`/api/session/${sessionId}/export-audio-status`);
-    if (r.ok) {
-      const { status, path, size_mb, pct } = await r.json();
-      _setAudioExportState(sessionId, status, path, size_mb, pct);
-      if (status === 'processing') setTimeout(() => _pollAudioExport(sessionId), 2500);
-      return;
-    }
-  } catch (e) {}
-  setTimeout(() => _pollAudioExport(sessionId), 5000);
-}
-
-async function audioExportClick(sessionId) {
-  const btn = _audioExportBtn(sessionId);
-  if (!btn) return;
-  if (btn.dataset.state === 'ready' && btn.dataset.path) {
-    window.location.href = '/download/' + btn.dataset.path;
-    return;
-  }
-  if (btn.dataset.state === 'processing') return;
-  _setAudioExportState(sessionId, 'processing');
-  try {
-    const r = await fetch(`/api/session/${sessionId}/export-audio`, { method: 'POST' });
-    if (!r.ok) {
-      _setAudioExportState(sessionId, 'idle');
-      alert('No audio recordings to export.');
-      return;
-    }
-  } catch (e) {
-    _setAudioExportState(sessionId, 'idle');
-    return;
-  }
-  _pollAudioExport(sessionId);
-}
-
-// Pick up an export that's running or already finished from before page load.
-document.querySelectorAll('[data-audio-export]').forEach(btn => {
-  const id = btn.dataset.audioExport;
-  fetch(`/api/session/${id}/export-audio-status`).then(r => r.ok ? r.json() : null).then(j => {
-    if (!j) return;
-    _setAudioExportState(id, j.status, j.path, j.size_mb, j.pct);
-    if (j.status === 'processing') _pollAudioExport(id);
-  }).catch(() => {});
-});
 
 let _pendingDelete = null;
 
@@ -1054,16 +1004,32 @@ async function deleteS3Files(sessionId, btn) {
 // instead of four separately-ticking widgets.
 const _procState = {}; // sessionId -> { asmPolls, wasAssembling }
 
+// One loop per card: a call made while a pass is running asks for one more
+// pass instead of starting a second self-rescheduling loop.
 async function pollSessionProcessing(sessionId) {
+  const state = _procState[sessionId] ||= { asmPolls: 0, wasAssembling: false };
+  if (state.polling) { state.again = true; return; }
+  state.polling = true;
+  clearTimeout(state.timer);
+  let active = false;
+  try {
+    do {
+      state.again = false;
+      active = await _pollSessionStages(sessionId, state);
+    } while (state.again);
+  } finally {
+    state.polling = false;
+  }
+  if (active) state.timer = setTimeout(() => pollSessionProcessing(sessionId), 2500);
+}
+
+async function _pollSessionStages(sessionId, state) {
   const card = document.querySelector(`.session-card[data-session-id="${sessionId}"]`);
   if (!card) return;
-  if (!_procState[sessionId]) _procState[sessionId] = { asmPolls: 0, wasAssembling: false };
-  const state = _procState[sessionId];
-
   const asmEl = document.getElementById(`asm-${sessionId}`);
   const wantAssembly = asmEl && card.dataset.hasFiles === 'false' && state.asmPolls <= 60;
   const wantTx = !!document.getElementById(`tx-${sessionId}`);
-  const wantExport = !!_exportBtn(sessionId);
+  const wantExport = !!_exportMenu(sessionId);
   const wantCloud = !!document.getElementById(`cloud-up-${sessionId}`);
 
   const stages = [];
@@ -1111,7 +1077,7 @@ async function pollSessionProcessing(sessionId) {
     }
   }
 
-  if (anyActive) setTimeout(() => pollSessionProcessing(sessionId), 2500);
+  return anyActive;
 }
 
 // Kick off one shared poll per session card that might have something to

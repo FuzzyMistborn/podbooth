@@ -2012,7 +2012,7 @@ body.no-mirror .participant-tile.local video { transform: none; }
   color: var(--accent);
 }
 
-/* ── Grid export split button ────────────────────────────────── */
+/* ── Export menu buttons ─────────────────────────────────────── */
 .export-split-btn {
   position: relative;
   display: inline-block;
@@ -2025,7 +2025,7 @@ body.no-mirror .participant-tile.local video { transform: none; }
   transition: border-color 0.15s;
 }
 .export-split-group:hover { border-color: var(--accent); }
-.btn-export-grid {
+.btn-export {
   background: transparent;
   border: none;
   color: var(--text);
@@ -2036,12 +2036,18 @@ body.no-mirror .participant-tile.local video { transform: none; }
   white-space: nowrap;
   transition: color 0.15s;
 }
-.btn-export-grid:hover { color: var(--accent); }
-.btn-export-grid:disabled {
+.btn-export:hover { color: var(--accent); }
+.btn-export:disabled {
   opacity: 0.55;
   cursor: default;
   pointer-events: none;
 }
+.export-menu-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.export-menu-toggle svg { width: 10px; height: 6px; }
 .export-split-caret {
   background: transparent;
   border: none;
@@ -2080,7 +2086,8 @@ body.no-mirror .participant-tile.local video { transform: none; }
   white-space: nowrap;
   transition: background 0.12s, color 0.12s;
 }
-.export-dropdown-item:hover { background: var(--bg-3); color: var(--accent); }
+.export-dropdown-item:disabled { opacity: 0.55; cursor: default; }
+.export-dropdown-item:hover:not(:disabled) { background: var(--bg-3); color: var(--accent); }
 
 /* ── Delete confirmation modal ───────────────────────────────── */
 .delete-modal-backdrop {

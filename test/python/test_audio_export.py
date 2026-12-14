@@ -2,6 +2,7 @@
 one FLAC stream per participant, all the same length, each take placed at its
 timeline offset (a rejoin gap becomes silence), no mixed track. Runs the real
 ffmpeg on short generated tones, plus the failure-reporting paths."""
+import asyncio
 import shutil
 import subprocess
 from pathlib import Path
@@ -214,3 +215,39 @@ def test_endpoint_400_with_no_audio_and_download_allows_mka(session, recordings_
     assert st["status"] == "ready"
     r = c.get("/download/" + st["path"])
     assert r.status_code == 200 and r.content == b"x" * 10
+
+
+@pytest.mark.asyncio
+async def test_second_start_while_the_first_is_still_probing_does_not_run_twice(
+    session, recordings_dir, monkeypatch,
+):
+    """Probing durations takes seconds; a second click in that window used to
+    start another ffmpeg writing the same temp file."""
+    gate, runs = asyncio.Event(), []
+
+    async def slow_collect(_session):
+        await gate.wait()
+        return [("A", [(Path("a.wav"), 0.0, 1.0)])]
+
+    async def fake_run(*args):
+        runs.append(args)
+
+    monkeypatch.setattr(dashboard, "_collect_audio_groups", slow_collect)
+    monkeypatch.setattr(dashboard, "_run_audio_export", fake_run)
+    (recordings_dir / session.dir_name).mkdir(exist_ok=True)
+
+    first = asyncio.create_task(dashboard.start_audio_export(session.id, None))
+    second = asyncio.create_task(dashboard.start_audio_export(session.id, None))
+    await asyncio.sleep(0)
+    gate.set()
+    await asyncio.gather(first, second)
+    await asyncio.sleep(0)
+    assert len(runs) == 1
+
+
+@pytest.mark.asyncio
+async def test_start_that_finds_no_audio_releases_the_claim(session, recordings_dir):
+    (recordings_dir / session.dir_name).mkdir(exist_ok=True)
+    with pytest.raises(dashboard.HTTPException):
+        await dashboard.start_audio_export(session.id, None)
+    assert dashboard._audio_key(session.id) not in dashboard._export_tasks
