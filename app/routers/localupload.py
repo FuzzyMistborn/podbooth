@@ -158,7 +158,8 @@ async def _register_local_upload_run(
 ) -> None:
     """Record a whole-file local upload in recording_metadata.json so export
     generation (_resolve_runs) can find it, reusing the same take for an
-    existing run missing this track, or starting a new take otherwise."""
+    existing local-upload run missing this track, or starting a new take
+    otherwise."""
     session_dir = Path(settings.recordings_dir) / session.dir_name
     session_dir.mkdir(parents=True, exist_ok=True)
     metadata_path = session_dir / "recording_metadata.json"
@@ -170,7 +171,8 @@ async def _register_local_upload_run(
                 data = json.loads(metadata_path.read_text())
             except Exception:
                 data = {}
-        matching = [r for r in data.get("runs", []) if r.get("slug") == slug]
+        matching = [r for r in data.get("runs", [])
+                    if r.get("slug") == slug and not r.get("start_ms")]
         take = next((r["take"] for r in matching if track_type not in r.get("tracks", {})), None)
         if take is None:
             take = max((r["take"] for r in matching), default=0) + 1
