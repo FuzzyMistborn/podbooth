@@ -475,6 +475,8 @@ Files are named `{slug}_{take}.wav` for audio and `{slug}_{take}_video.mp4` for 
 
 The **grid export** (available from the dashboard) composites all participants into a single `video_grid.mp4` with an xstack layout. If a participant has multiple takes, they are spliced together automatically before compositing.
 
+The **multitrack audio export** (same **Export** menu) writes `audio_multitrack.mka`: one lossless FLAC track per participant, all the same length and placed on the shared session timeline.
+
 The **transcript** (when `WHISPERX_API_URL` is set) is generated automatically when the host ends the session. PodBooth waits for all audio assembly to finish, then sends each participant's audio to WhisperX individually (`diarize=false` — speaker identity is already known). If a participant has multiple takes, they are concatenated first. The per-track responses are merged chronologically by segment timestamp into a single interleaved transcript with speaker labels, saved as `transcript.txt` in the session folder.
 
 ---

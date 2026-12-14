@@ -427,16 +427,11 @@ async def dashboard(request: Request, _: None = Depends(require_host)):
     session_files = await asyncio.to_thread(
         lambda: {s.id: _get_session_files(s) for s in sessions}
     )
-    session_video_count = {
-        s.id: sum(1 for f in session_files[s.id] if f["type"] == "video")
-        for s in sessions
-    }
     return templates.TemplateResponse(
         request, "dashboard.html",
         {
             "sessions": sessions,
             "session_files": session_files,
-            "session_video_count": session_video_count,
             "retention_days": settings.retention_days,
             "whisperx_enabled": bool(settings.whisperx_api_url),
             "cloud_upload_enabled": cloud_upload_enabled(),
@@ -610,14 +605,19 @@ async def start_audio_export(session_id: str, _: None = Depends(require_host)):
     if key in _export_tasks:
         return JSONResponse({"status": "processing"})
 
-    groups = await _collect_audio_groups(session)
-    if not groups:
-        raise HTTPException(status_code=400, detail="No audio recordings to export")
-
-    output_path = Path(settings.recordings_dir) / session.dir_name / AUDIO_EXPORT_NAME
-    output_path.unlink(missing_ok=True)
-
+    # Claimed before the await below: probing durations can take seconds, and a
+    # second request in that window would write the same temp file.
     _export_tasks.add(key)
+    try:
+        groups = await _collect_audio_groups(session)
+        if not groups:
+            raise HTTPException(status_code=400, detail="No audio recordings to export")
+        output_path = Path(settings.recordings_dir) / session.dir_name / AUDIO_EXPORT_NAME
+        output_path.unlink(missing_ok=True)
+    except BaseException:
+        _export_tasks.discard(key)
+        raise
+
     task = asyncio.create_task(_run_audio_export(session_id, groups, output_path))
     _export_task_refs.add(task)
     task.add_done_callback(_export_task_refs.discard)
