@@ -4,15 +4,12 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js" defer></script>
 <style>
-.notes-btn-wrap {
-  position: relative;
-}
 .notes-panel {
   position: absolute;
   bottom: calc(100% + 8px);
   right: 0;
-  width: 380px;
-  max-height: 520px;
+  width: min(380px, calc(100vw - 32px - var(--chat-w, 0px)));
+  max-height: min(520px, calc(100vh - 140px));
   background: var(--bg-2);
   border: 1px solid var(--border);
   border-radius: var(--radius);

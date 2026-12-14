@@ -1002,7 +1002,7 @@ function setupControls() {
     btnShowShare?.addEventListener('click', e => {
       e.stopPropagation();
       const menu = document.getElementById('share-menu');
-      if (menu) menu.style.display = menu.style.display === 'none' ? 'block' : 'none';
+      if (menu) menu.style.display = menu.style.display === 'none' ? 'flex' : 'none';
     });
     btnCopy?.addEventListener('click', () => {
       navigator.clipboard.writeText(JOIN_LINK);
