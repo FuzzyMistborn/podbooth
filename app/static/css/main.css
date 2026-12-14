@@ -24,7 +24,6 @@
   --fs-sm: 13px;   /* secondary text: status rows, stats, hints */
   --fs-md: 14px;   /* controls: buttons, inputs, menu/list rows */
   --fs-lg: 15px;   /* content: chat, files, alerts, notes */
-  --fs-xl: 18px;
 }
 
 html, body {
@@ -1113,10 +1112,6 @@ body.no-mirror .participant-tile.local video { transform: none; }
   font-family: var(--font-mono);
   font-size: 11px;
   padding: 7px 10px;
-}
-
-.share-menu-wrap {
-  position: relative;
 }
 
 .share-menu {
@@ -2578,7 +2573,7 @@ body.no-mirror .participant-tile.local video { transform: none; }
   border-radius: var(--radius);
   color: inherit;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.04em;
   padding: 2px 8px;
   cursor: pointer;
@@ -2626,7 +2621,7 @@ body.no-mirror .participant-tile.local video { transform: none; }
 .upload-speed-readout {
   align-self: flex-start;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.02em;
   opacity: 0.75;
   min-height: 1em;
@@ -2638,7 +2633,7 @@ body.no-mirror .participant-tile.local video { transform: none; }
   border-radius: var(--radius);
   color: inherit;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   letter-spacing: 0.02em;
   padding: 2px 6px;
   cursor: pointer;
@@ -2677,7 +2672,7 @@ body.no-mirror .participant-tile.local video { transform: none; }
 }
 .upload-banner-issues { flex-direction: column; gap: 4px; }
 .upload-issue-row {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-family: var(--font-mono);
   color: var(--text-2);
   white-space: nowrap;
@@ -3003,7 +2998,6 @@ body.is-fullscreen.controls-peek .controls-bar {
   pointer-events: auto;
 }
 
-/* ── Responsive: medium screens (≤ 1100px) ───────────────────── */
 /* ── Studio type scale pass ──────────────────────────────────────
    Roles: caps section headers = xs mono; chips = xs mono; controls = md;
    content = lg. Mono is for labels/data, UI font for readable text. */
@@ -3020,6 +3014,18 @@ body.is-fullscreen.controls-peek .controls-bar {
 
 /* Tiles */
 .tile-label { font-size: var(--fs-md); padding: 4px 10px; }
+.filmstrip .tile-label {
+  display: block;
+  top: 8px;
+  left: 8px;
+  max-width: calc(100% - 84px);
+  padding: 4px 8px;
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.filmstrip .tile-label .quality-dot { display: inline-block; margin-right: 6px; }
 .empty-grid-msg { font-size: var(--fs-md); }
 
 /* Chat */
@@ -3029,9 +3035,12 @@ body.is-fullscreen.controls-peek .controls-bar {
 .chat-input-row input { padding: 9px 11px; }
 .chat-panel { width: 340px; }
 .studio-layout.chat-open .video-grid { margin-right: 340px; }
-body.chat-open .files-panel { right: 356px; }
-body.chat-open .notes-panel { right: 340px; }
-body.chat-open .share-menu  { right: 340px; }
+body.chat-open { --chat-w: 340px; }
+/* Files, Share and Notes all hang off the right end of the bottom bar. */
+.studio-layout .files-panel, .studio-layout .share-menu, .studio-layout .notes-panel {
+  right: calc(16px + var(--chat-w, 0px));
+  bottom: 72px;
+}
 
 /* Header */
 .session-title-label { font-size: var(--fs-md); }
@@ -3039,25 +3048,20 @@ body.chat-open .share-menu  { right: 340px; }
 .latency-indicator svg { width: 14px; height: 14px; }
 .rec-indicator { font-size: var(--fs-md); }
 .rec-dot { width: 9px; height: 9px; }
-.shortcuts-popover-title { font-size: var(--fs-sm); }
-.shortcuts-table { font-size: var(--fs-md); }
-.shortcuts-trigger-label { font-size: var(--fs-sm); }
 
 /* Bottom bar */
-.btn-share, .btn-danger { font-size: var(--fs-md); padding: 8px 16px; }
+.btn-share, :where(.studio-layout) .btn-danger { font-size: var(--fs-md); padding: 8px 16px; }
 .record-btn, .pause-btn, .resume-btn, .stop-btn { font-size: var(--fs-sm); }
 .device-dropdown-item { font-size: var(--fs-md); padding-top: 9px; padding-bottom: 9px; }
 .device-dropdown-item .check { font-size: var(--fs-xs); }
-.alert-preset-btn { font-size: var(--fs-lg); }
 .alert-custom-row input, .alert-custom-row button { font-size: var(--fs-md); }
 .alert-panel { min-width: 340px; }
 .topic-popover input { font-size: var(--fs-md); }
-.topic-popover button { font-size: var(--fs-sm); }
 .toast { font-size: var(--fs-md); }
 .upload-banner { font-size: var(--fs-sm); }
 
 /* Files panel */
-.files-panel { min-width: 460px; padding: 14px 18px; max-height: min(420px, calc(100vh - 140px)); }
+.files-panel { min-width: min(460px, calc(100vw - 32px - var(--chat-w, 0px))); padding: 14px 18px; max-height: min(420px, calc(100vh - 140px)); }
 .files-row { font-size: var(--fs-lg); padding-top: 7px; padding-bottom: 7px; }
 .files-participant { font-size: var(--fs-lg); }
 .files-size { font-size: var(--fs-sm); }
@@ -3065,13 +3069,20 @@ body.chat-open .share-menu  { right: 340px; }
 .files-empty { font-size: var(--fs-md); }
 
 /* Share menu */
-.share-menu { min-width: 440px; padding: 14px; gap: 14px; }
+.share-menu { min-width: min(440px, calc(100vw - 32px - var(--chat-w, 0px))); padding: 14px; gap: 14px; }
 .share-menu-label { font-size: var(--fs-xs); color: var(--text-2); letter-spacing: 0.06em; }
 .share-menu-row input { font-size: var(--fs-sm); padding: 8px 10px; }
 
 /* Waiting room + raised hands */
-.waitroom-panel, .hand-queue-panel { min-width: 340px; padding: 14px 18px; gap: 10px; }
-.waitroom-item { font-size: var(--fs-xl); gap: 14px; }
+/* Each gets at most half of what chat leaves free, so they can't collide. */
+.waitroom-panel, .hand-queue-panel {
+  min-width: min(340px, calc(50vw - var(--chat-w, 0px) / 2 - 24px));
+  max-width: calc(50vw - var(--chat-w, 0px) / 2 - 24px);
+  padding: 14px 18px;
+  gap: 10px;
+}
+.hand-queue-panel { right: calc(1rem + var(--chat-w, 0px)); }
+.waitroom-item { font-size: var(--fs-lg); gap: 14px; }
 .waitroom-admit, .waitroom-deny, .waitroom-dismiss { font-size: var(--fs-md); padding: 6px 14px; }
 .hand-queue-list { font-size: var(--fs-lg); }
 
@@ -3081,84 +3092,6 @@ body.chat-open .share-menu  { right: 340px; }
 .stats-row { font-size: var(--fs-sm); }
 .stats-label, .stats-val { font-size: var(--fs-sm); }
 .stats-empty { font-size: var(--fs-md); }
-
-@media (max-width: 1100px) {
-  .controls-bar { padding: 0 14px; gap: 12px; }
-  .controls-left { gap: 8px; }
-  .ctrl-btn { width: 40px; height: 40px; }
-  .ctrl-btn svg { width: 17px; height: 17px; }
-  .device-btn-group .ctrl-btn { width: 36px; }
-  .record-btn, .pause-btn, .resume-btn, .stop-btn { width: auto; height: 40px; }
-  .share-wrap input { width: 180px; }
-  .session-title-label { max-width: 160px; }
-}
-
-/* ── Responsive: tablet / teleprompter (≤ 900px) ─────────────── */
-@media (max-width: 900px) {
-  .controls-bar { padding: 0 10px; gap: 8px; }
-  .controls-left { gap: 6px; }
-  .ctrl-btn { width: 36px; height: 36px; }
-  .ctrl-btn svg { width: 15px; height: 15px; }
-  .device-btn-group .ctrl-btn { width: 32px; }
-  .device-caret { width: 13px; }
-  .session-title-label { max-width: 140px; font-size: 12px; }
-  .btn-share, .btn-danger { padding: 7px 11px; font-size: 12px; }
-  .record-btn, .pause-btn, .resume-btn, .stop-btn { width: auto; height: 36px; padding: 0 10px; font-size: 11px; gap: 5px; }
-  .video-grid { padding: 10px; gap: 6px; }
-  .share-wrap input { width: 150px; }
-}
-
-/* ── Responsive: small tablet / teleprompter (≤ 768px) ───────── */
-@media (max-width: 768px) {
-  html, body { font-size: 14px; }
-
-  /* Header */
-  .site-header { padding: 0 14px; }
-
-  /* Controls bar — compact */
-  .controls-bar { padding: 0 8px; gap: 5px; }
-  .controls-left { gap: 4px; }
-  .ctrl-btn { width: 32px; height: 32px; }
-  .ctrl-btn svg { width: 14px; height: 14px; }
-  .device-btn-group .ctrl-btn { width: 28px; }
-  .device-caret { width: 12px; }
-  .device-caret svg { width: 7px; height: 4px; }
-
-  /* Hide non-essential right-side elements */
-  .latency-indicator { display: none; }
-  .session-title-label { display: none; }
-  #btn-show-share { display: none; }
-
-  /* Shrink text buttons */
-  .btn-share, .btn-danger { padding: 6px 9px; font-size: 11px; }
-  .record-btn, .pause-btn, .resume-btn, .stop-btn { width: auto; height: 32px; padding: 0 8px; font-size: 10px; gap: 4px; }
-  #record-label { display: none; }
-  .tile-wave { display: none; }
-
-  /* Video area */
-  .video-grid { padding: 8px; gap: 5px; }
-
-  /* Splash page: stack vertically */
-  .splash-layout { flex-direction: column; gap: 32px; }
-  .splash-content { align-items: center; }
-  .splash-content .hero { text-align: center; }
-  .splash-content .session-form { width: 100%; }
-  .splash-logo { width: 100px; height: 100px; }
-
-  /* Pre-join: single column device selects, tighter padding */
-  .prejoin-card { padding: 24px 18px; }
-  .device-selects { grid-template-columns: 1fr; }
-
-  /* Chat: full-width overlay instead of push */
-  .studio-layout.chat-open .video-grid { margin-right: 0; }
-  .chat-panel { width: min(100%, 340px); }
-
-  /* Dashboard */
-  .dashboard-layout { padding: 24px 16px; }
-  .dash-header { flex-direction: column; align-items: flex-start; gap: 12px; }
-  .session-card { padding: 18px; }
-  .session-card-actions { gap: 6px; }
-}
 
 /* ── Keyboard shortcuts hover trigger ───────────────────────── */
 .shortcuts-trigger {
@@ -3232,12 +3165,12 @@ kbd {
   border-radius: 4px;
   padding: 1px 7px;
   font-family: monospace;
-  font-size: 0.78rem;
+  font-size: var(--fs-xs);
   color: var(--text);
 }
 .shortcut-note {
   color: var(--text-2);
-  font-size: 0.75rem;
+  font-size: var(--fs-xs);
 }
 
 
@@ -3268,7 +3201,7 @@ kbd {
 .ctrl-tooltip.show { display: flex; }
 .ctrl-tooltip kbd {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-2);
   background: var(--bg-1);
   border: 1px solid var(--border);
@@ -3289,7 +3222,7 @@ kbd {
 .shortcuts-trigger-label {
   width: 22px;
   height: 22px;
-  font-size: 0.78rem;
+  font-size: var(--fs-xs);
 }
 /* Small caret on the REC timer: its status popover opens on hover/click. */
 .rec-indicator::after {
@@ -3373,7 +3306,7 @@ kbd {
 }
 .notes-panel-header .notes-panel-title { font-size: inherit; }
 
-.btn-share, .btn-danger, .waitroom-admit, .waitroom-deny, .waitroom-dismiss,
+.btn-share, :where(.studio-layout) .btn-danger, .waitroom-admit, .waitroom-deny, .waitroom-dismiss,
 .timer-ctrl-btn, .timer-panel-popout-btn, .timer-popout-btn, .timer-add-trigger,
 .btn-timer-add-btn, .btn-timer-cancel-btn, .alert-preset-btn,
 .alert-custom-row button, .chat-input-row button, .topic-popover button,
@@ -3386,7 +3319,6 @@ kbd {
 .timer-ctrl-btn.timer-icon-btn { font-size: var(--fs-md); }
 
 .shortcuts-table, .shortcuts-table td { font-size: var(--fs-md); }
-.waitroom-item { font-size: var(--fs-lg); }
 
 .share-menu, .notes-panel, .waitroom-panel, .hand-queue-panel,
 .rec-status-popover, .shortcuts-popover, .topic-popover {
@@ -3402,3 +3334,86 @@ kbd {
 }
 .topic-popover input { background: var(--bg-2); }
 .waitroom-panel, .hand-queue-panel { box-shadow: 0 4px 24px rgba(0,0,0,0.5); }
+
+/* ── Responsive overrides — keep last so they beat the passes above ── */
+@media (max-width: 1100px) {
+  .controls-bar { padding: 0 14px; gap: 12px; }
+  .controls-left { gap: 8px; }
+  .ctrl-btn { width: 40px; height: 40px; }
+  .ctrl-btn svg { width: 17px; height: 17px; }
+  .device-btn-group .ctrl-btn { width: 36px; }
+  .record-btn, .pause-btn, .resume-btn, .stop-btn { width: auto; height: 40px; }
+  .share-wrap input { width: 180px; }
+  .session-title-label { max-width: 160px; }
+}
+
+/* ── Responsive: tablet / teleprompter (≤ 900px) ─────────────── */
+@media (max-width: 900px) {
+  .controls-bar { padding: 0 10px; gap: 8px; }
+  .controls-left { gap: 6px; }
+  .ctrl-btn { width: 36px; height: 36px; }
+  .ctrl-btn svg { width: 15px; height: 15px; }
+  .device-btn-group .ctrl-btn { width: 32px; }
+  .device-caret { width: 13px; }
+  .session-title-label { max-width: 140px; font-size: 12px; }
+  .btn-share, .btn-danger { padding: 7px 11px; font-size: var(--fs-xs); }
+  .record-btn, .pause-btn, .resume-btn, .stop-btn { width: auto; height: 36px; padding: 0 10px; font-size: var(--fs-xs); gap: 5px; }
+  .video-grid { padding: 10px; gap: 6px; }
+  .share-wrap input { width: 150px; }
+}
+
+/* ── Responsive: small tablet / teleprompter (≤ 768px) ───────── */
+@media (max-width: 768px) {
+  html, body { font-size: 14px; }
+
+  /* Header */
+  .site-header { padding: 0 14px; }
+
+  /* Controls bar — compact */
+  .controls-bar { padding: 0 8px; gap: 5px; }
+  .controls-left { gap: 4px; }
+  .ctrl-btn { width: 32px; height: 32px; }
+  .ctrl-btn svg { width: 14px; height: 14px; }
+  .device-btn-group .ctrl-btn { width: 28px; }
+  .device-caret { width: 12px; }
+  .device-caret svg { width: 7px; height: 4px; }
+
+  /* Hide non-essential right-side elements */
+  .latency-indicator { display: none; }
+  .session-title-label { display: none; }
+  #btn-show-share { display: none; }
+
+  /* Shrink text buttons */
+  .btn-share, .btn-danger { padding: 6px 9px; font-size: var(--fs-xs); }
+  .record-btn, .pause-btn, .resume-btn, .stop-btn { width: auto; height: 32px; padding: 0 8px; font-size: var(--fs-xs); gap: 4px; }
+  #record-label { display: none; }
+  .tile-wave { display: none; }
+
+  /* Video area */
+  .video-grid { padding: 8px; gap: 5px; }
+
+  /* Splash page: stack vertically */
+  .splash-layout { flex-direction: column; gap: 32px; }
+  .splash-content { align-items: center; }
+  .splash-content .hero { text-align: center; }
+  .splash-content .session-form { width: 100%; }
+  .splash-logo { width: 100px; height: 100px; }
+
+  /* Pre-join: single column device selects, tighter padding */
+  .prejoin-card { padding: 24px 18px; }
+  .device-selects { grid-template-columns: 1fr; }
+
+  /* Chat: full-width overlay instead of push */
+  .studio-layout.chat-open .video-grid { margin-right: 0; }
+  .chat-panel { width: min(100%, 340px); }
+
+  /* Dashboard */
+  .dashboard-layout { padding: 24px 16px; }
+  .dash-header { flex-direction: column; align-items: flex-start; gap: 12px; }
+  .session-card { padding: 18px; }
+  .session-card-actions { gap: 6px; }
+}
+
+@media (max-width: 600px) {
+  body.chat-open { --chat-w: 0px; }
+}
