@@ -832,6 +832,7 @@ function setupControls() {
     const open = chatPanel?.classList.toggle('open');
     btnChat.classList.toggle('active', open);
     document.querySelector('.studio-layout')?.classList.toggle('chat-open', open);
+    document.body.classList.toggle('chat-open', open);
     if (open) {
       chatInput?.focus();
       btnChat.classList.remove('chat-unread');
@@ -1022,6 +1023,8 @@ function setupControls() {
   setupTimerBar();
   if (IS_HOST) setupTimerControls();
   setupKeyboardShortcuts();
+  setupEscapeToClose();
+  setupToolbarTooltips();
 }
 
 function setupKeyboardShortcuts() {
@@ -1094,21 +1097,106 @@ function setupKeyboardShortcuts() {
 // ── Panel helpers ─────────────────────────────────────────────────────────────
 
 function closeAllPanels() {
+  let closed = false;
   const shareMenuEl = document.getElementById('share-menu');
-  if (shareMenuEl) shareMenuEl.style.display = 'none';
+  if (shareMenuEl && shareMenuEl.style.display !== 'none') { shareMenuEl.style.display = 'none'; closed = true; }
   if (timerPanel && timerPanel.style.display !== 'none') {
     timerPanel.style.display = 'none';
     btnTimerBtn?.classList.remove('active');
+    closed = true;
   }
   if (alertPanel && alertPanel.style.display !== 'none') {
     alertPanel.style.display = 'none';
     btnAlert?.classList.remove('active');
+    closed = true;
   }
   if (filesPanel && filesPanel.style.display !== 'none') {
     filesPanel.style.display = 'none';
+    closed = true;
   }
   const wp = document.getElementById('waitroom-panel');
-  if (wp && wp.style.display !== 'none') wp.style.display = 'none';
+  if (wp && wp.style.display !== 'none') { wp.style.display = 'none'; closed = true; }
+  return closed;
+}
+
+// Escape dismisses the topmost transient UI: popovers/dropdowns first, then the
+// floating notes panel. Chat is a docked side panel, so it stays put.
+function closeTransientUi() {
+  let closed = closeAllPanels();
+  const topicPop = document.getElementById('topic-popover');
+  if (topicPop?.classList.contains('open')) {
+    topicPop.classList.remove('open');
+    document.getElementById('btn-new-topic')?.classList.remove('active');
+    closed = true;
+  }
+  if (document.querySelector('.device-dropdown.open')) { closeAllDeviceDropdowns(); closed = true; }
+  if (recIndicator?.classList.contains('popover-open')) { recIndicator.classList.remove('popover-open'); closed = true; }
+  if (!closed) {
+    const notes = document.getElementById('notes-panel');
+    if (notes?.classList.contains('open')) { toggleNotesPanel(); closed = true; }
+  }
+  if (closed) {
+    const a = document.activeElement;
+    if (a && a !== document.body && a.tagName !== 'BUTTON') a.blur();
+  }
+  return closed;
+}
+
+function setupEscapeToClose() {
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (closeTransientUi()) e.preventDefault();
+  });
+}
+
+// One instant, styled tooltip for the toolbar icons in place of the browser's
+// delayed native `title` (which several buttons rewrite as their state changes,
+// so read it at hover time). The trailing "[X]" shortcut becomes a keycap.
+function setupToolbarTooltips() {
+  const tip = document.createElement('div');
+  tip.className = 'ctrl-tooltip';
+  tip.setAttribute('role', 'tooltip');
+  document.body.appendChild(tip);
+  let current = null;
+
+  function hide() {
+    tip.classList.remove('show');
+    if (current?.dataset.tip) {
+      current.title = current.dataset.tip;
+      delete current.dataset.tip;
+    }
+    current = null;
+  }
+  function show(el) {
+    const text = el.title;
+    if (!text) return;
+    hide();
+    current = el;
+    el.dataset.tip = text;
+    el.removeAttribute('title');
+    const m = text.match(/^(.*?)\s*\[([^\]]+)\]\s*$/);
+    tip.textContent = '';
+    tip.append(m ? m[1] : text);
+    if (m) { const k = document.createElement('kbd'); k.textContent = m[2]; tip.append(k); }
+    tip.classList.add('show');
+    const r = el.getBoundingClientRect();
+    const tw = tip.offsetWidth;
+    const left = Math.max(8, Math.min(window.innerWidth - tw - 8, r.left + r.width / 2 - tw / 2));
+    tip.style.left = left + 'px';
+    tip.style.top = (r.top - tip.offsetHeight - 8) + 'px';
+  }
+
+  const SEL = '.controls-bar .ctrl-btn, .controls-bar .device-caret';
+  document.addEventListener('mouseover', e => {
+    const el = e.target.closest?.(SEL);
+    if (el && el !== current) show(el);
+    else if (!el && current) hide();
+  });
+  document.addEventListener('mouseout', e => {
+    if (current && !current.contains(e.relatedTarget)) hide();
+  });
+  document.addEventListener('click', () => { if (current) hide(); }, true);
+  document.addEventListener('keydown', hide);
 }
 
 // ── Alert ─────────────────────────────────────────────────────────────────────

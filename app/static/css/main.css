@@ -1049,6 +1049,17 @@ body.no-mirror .participant-tile.local video { transform: none; }
   border-color: var(--red);
 }
 .stop-btn:hover { background: rgba(239,68,68,0.1); }
+/* Idle REC: red dot + normal text so it reads as the primary action, not a
+   disabled control. Hover tints the whole button red. */
+.record-btn { color: var(--text-2); }
+.record-btn svg { color: var(--red); }
+.record-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--red);
+  background: rgba(239,68,68,0.1);
+}
+.record-btn:disabled { color: var(--text-3); cursor: default; }
+.record-btn:disabled svg { color: var(--text-3); }
 @keyframes pulse-border {
   0%, 100% { box-shadow: 0 0 0 0 rgba(232,93,0,0.4); }
   50%       { box-shadow: 0 0 0 6px rgba(232,93,0,0); }
@@ -3127,3 +3138,72 @@ kbd {
   color: var(--text-2);
   font-size: 0.75rem;
 }
+
+/* ── Toolbar grouping + tooltip ──────────────────────────────── */
+.ctrl-sep {
+  width: 1px;
+  height: 24px;
+  background: var(--border);
+  flex-shrink: 0;
+  margin: 0 2px;
+}
+.ctrl-tooltip {
+  position: fixed;
+  z-index: 500;
+  pointer-events: none;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px;
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ctrl-tooltip.show { display: flex; }
+.ctrl-tooltip kbd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-2);
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 5px;
+  line-height: 18px;
+}
+
+/* Chat is docked bottom-right; keep right-anchored popovers clear of its
+   message box instead of covering the Send button. */
+body.chat-open .files-panel { right: 316px; }
+body.chat-open .notes-panel { right: 300px; }
+body.chat-open .share-menu { right: 300px; }
+
+/* ── Studio header polish ────────────────────────────────────── */
+.host-badge {
+  color: var(--accent);
+  background: rgba(232,93,0,0.12);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.shortcuts-trigger { cursor: help; }
+.shortcuts-trigger-label {
+  width: 22px;
+  height: 22px;
+  font-size: 0.78rem;
+}
+/* Small caret on the REC timer: its status popover opens on hover/click. */
+.rec-indicator::after {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-1px) rotate(45deg);
+  opacity: 0.55;
+  transition: opacity 0.15s;
+}
+.rec-indicator:hover::after,
+.rec-indicator.popover-open::after { opacity: 1; }
