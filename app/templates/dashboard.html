@@ -33,6 +33,24 @@
 .action-group-end { margin-left: auto; }
 .action-group > * { flex: none; }
 .action-group { flex-wrap: nowrap; }
+.wrapping .wrapup-lock { display: none; }
+.wrapup {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: rgba(232,93,0,0.06);
+}
+.wrapup-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.wrapup-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.wrapup-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.wrapup-row { display: flex; align-items: center; gap: 12px; font-size: 13px; }
+.wrapup-name { flex: 0 0 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wrapup-bar { flex: 1; height: 6px; background: var(--bg-3); border-radius: 3px; overflow: hidden; }
+.wrapup-bar > div { height: 100%; background: var(--accent); transition: width 0.4s; }
+.wrapup-state { color: var(--text-2); font-size: 12px; white-space: nowrap; }
+.wrapup-row[data-state="idle"] .wrapup-state { color: var(--green, #22c55e); }
+.wrapup-row[data-state="stalled"] .wrapup-state, .wrapup-row[data-state="failed"] .wrapup-state { color: var(--red, #ef4444); }
 .action-group-label {
   font-size: 10px;
   font-family: var(--font-mono);
@@ -102,7 +120,7 @@
 
   <div class="session-list" id="session-list">
     {% for session in sessions %}
-    <div class="session-card {% if session.ended %}ended{% endif %}"
+    <div class="session-card {% if session.ended %}ended{% endif %}{% if wrap_busy.get(session.id) %} wrapping{% endif %}"
          id="card-{{ session.id }}"
          data-session-id="{{ session.id }}"
          data-host-token="{{ session.host_token }}"
@@ -215,6 +233,23 @@
       {% endif %}
       {% endif %}
 
+      {% if session.ended %}
+      <div class="wrapup" id="wrapup-{{ session.id }}"{% if not wrap_busy.get(session.id) %} style="display:none"{% endif %}>
+        <div class="wrapup-head">
+          <span class="wrapup-title">Wrapping up — files unlock when everyone has finished</span>
+          <button class="btn-secondary btn-sm" onclick="reopenUploads('{{ session.id }}', this)" title="Give guests another 2 hours to finish uploading">Re-open uploads</button>
+        </div>
+        <ul class="wrapup-list">
+          {% for p in wrap_up.get(session.id, []) %}
+          <li class="wrapup-row" data-state="{{ p.state }}">
+            <span class="wrapup-name">{{ p.participant }}</span>
+            <span class="wrapup-state">{{ {'uploading': 'Uploading', 'processing': 'Processing', 'stalled': 'No response', 'failed': 'Upload failed', 'idle': 'Done'}[p.state] }}{% if p.state == 'uploading' and p.fraction is not none %} · {{ (p.fraction * 100) | round | int }}%{% endif %}</span>
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+
       <div class="session-card-actions">
         {% if not session.ended %}
         <div class="action-group">
@@ -225,7 +260,7 @@
         {% endif %}
 
         {% if session.ended and files %}
-        <div class="action-group">
+        <div class="action-group wrapup-lock">
           <span class="action-group-label">Files</span>
           <a href="/download-zip/{{ session.id }}" class="btn-secondary">Download All</a>
           <div class="export-split-btn">
@@ -268,7 +303,7 @@
         {% endif %}
 
         {% if session.ended and (s3_enabled or (files and cloud_upload_enabled)) %}
-        <div class="action-group">
+        <div class="action-group wrapup-lock">
           <span class="action-group-label">Deliver</span>
           {% if s3_enabled %}
           <button class="btn-portal" onclick="toggleS3Panel('{{ session.id }}', this)">☁ Editor Portal</button>
@@ -281,11 +316,14 @@
 
         <div class="action-group action-group-end">
           {# ── More actions dropdown ── #}
-        {% set has_more = (session.ended and whisperx_enabled) or cloud_upload_enabled %}
+        {% set has_more = session.ended or cloud_upload_enabled %}
         {% if has_more %}
         <div class="more-actions-wrap">
           <button class="btn-secondary btn-more-actions" onclick="toggleMoreActions('{{ session.id }}', event)" title="More actions">⋯</button>
           <div class="more-actions-dropdown" id="more-dd-{{ session.id }}" style="display:none">
+            {% if session.ended %}
+            <button class="export-dropdown-item" onclick="closeMoreActions('{{ session.id }}'); reopenUploads('{{ session.id }}', this)">Re-open uploads (2 h)</button>
+            {% endif %}
             {% if session.ended and whisperx_enabled %}
             <button class="export-dropdown-item" id="retx-{{ session.id }}" onclick="closeMoreActions('{{ session.id }}'); retranscribe('{{ session.id }}', '{{ session.host_token }}', document.getElementById('retx-{{ session.id }}'))">Retranscribe Audio</button>
             {% endif %}
@@ -1147,5 +1185,64 @@ async function _pollSessionStages(sessionId, state) {
 document.querySelectorAll('.session-card').forEach(card => {
   pollSessionProcessing(card.dataset.sessionId);
 });
+
+// ── Wrap-up status (ended sessions still receiving uploads) ─────────────────
+const _WRAP_LABELS = {uploading: 'Uploading', processing: 'Processing', stalled: 'No response', failed: 'Upload failed', idle: 'Done'};
+
+function renderWrapUp(card, st) {
+  const list = card.querySelector('.wrapup-list');
+  if (!list) return;
+  list.innerHTML = '';
+  for (const p of st.participants) {
+    const li = document.createElement('li');
+    li.className = 'wrapup-row';
+    li.dataset.state = p.state;
+    const name = document.createElement('span'); name.className = 'wrapup-name'; name.textContent = p.participant;
+    li.appendChild(name);
+    if (p.state === 'uploading' && p.fraction != null) {
+      const bar = document.createElement('div'); bar.className = 'wrapup-bar';
+      const fill = document.createElement('div'); fill.style.width = Math.round(p.fraction * 100) + '%';
+      bar.appendChild(fill); li.appendChild(bar);
+    }
+    const state = document.createElement('span'); state.className = 'wrapup-state';
+    state.textContent = (_WRAP_LABELS[p.state] || p.state) +
+      (p.state === 'uploading' && p.fraction != null ? ` · ${Math.round(p.fraction * 100)}%` : '');
+    li.appendChild(state);
+    list.appendChild(li);
+  }
+}
+
+async function pollWrapUp(card) {
+  const sid = card.dataset.sessionId;
+  try {
+    const r = await fetch(`/api/session/${sid}/wrap-up-status`, {headers: {'X-Host-Token': card.dataset.hostToken}});
+    if (r.ok) {
+      const st = await r.json();
+      if (!st.busy) { location.reload(); return; }   // everything landed: reload to show the final files
+      renderWrapUp(card, st);
+    }
+  } catch (e) { /* transient; try again */ }
+  setTimeout(() => pollWrapUp(card), 4000);
+}
+
+async function reopenUploads(sessionId, btn) {
+  const card = document.getElementById(`card-${sessionId}`);
+  const orig = btn.textContent;
+  btn.disabled = true;
+  try {
+    const r = await fetch(`/api/session/${sessionId}/reopen-uploads`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({host_token: card.dataset.hostToken}),
+    });
+    if (!r.ok) throw new Error(r.status);
+    btn.textContent = 'Re-opened ✓';
+    setTimeout(() => { btn.textContent = orig; btn.disabled = false; }, 2500);
+  } catch (e) {
+    btn.textContent = orig; btn.disabled = false;
+    alert('Could not re-open uploads.');
+  }
+}
+
+document.querySelectorAll('.session-card.wrapping').forEach(card => setTimeout(() => pollWrapUp(card), 2000));
 </script>
 {% endblock %}

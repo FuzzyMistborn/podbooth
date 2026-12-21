@@ -427,9 +427,13 @@ async def dashboard(request: Request, _: None = Depends(require_host)):
     session_files = await asyncio.to_thread(
         lambda: {s.id: _get_session_files(s) for s in sessions}
     )
+    from app.routers.upload import session_wrap_up_state
+    wrap_up = {s.id: session_wrap_up_state(s) for s in sessions if s.ended}
     return templates.TemplateResponse(
         request, "dashboard.html",
         {
+            "wrap_up": wrap_up,
+            "wrap_busy": {sid: any(p["state"] != "idle" for p in ps) for sid, ps in wrap_up.items()},
             "sessions": sessions,
             "session_files": session_files,
             "retention_days": settings.retention_days,

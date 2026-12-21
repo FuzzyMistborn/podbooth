@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from livekit.api import AccessToken, VideoGrants
 
-from app.models import create_session, get_session, end_session, delete_session, touch, title_in_use, list_sessions
+from app.models import create_session, get_session, end_session, reopen_uploads, delete_session, touch, title_in_use, list_sessions
 from app.routers.upload import (
     recover_orphaned_chunks, is_merging, has_assembly_task, session_has_assembly_task, direct_cloud_upload_enabled,
     _session_assembly_jobs, _assembly_progress_fraction, _resolve_participant_dir,
@@ -883,7 +883,36 @@ async def wrap_up_status_route(session_id: str, request: Request):
         "recording": session.recording,
         "participants": participants,
         "busy": any(p["state"] != "idle" for p in participants),
+        "uploads_open": _uploads_open(session),
     })
+
+
+def _uploads_open(session) -> bool:
+    from app.routers.upload import _POST_END_UPLOAD_GRACE
+    if not session.ended:
+        return True
+    try:
+        since = max(datetime.fromisoformat(session.ended_at) if session.ended_at else datetime.min,
+                    datetime.fromisoformat(session.uploads_reopened_at) if session.uploads_reopened_at else datetime.min)
+    except ValueError:
+        return False
+    return datetime.now() - since <= _POST_END_UPLOAD_GRACE
+
+
+@router.post("/api/session/{session_id}/reopen-uploads")
+async def reopen_uploads_route(session_id: str, request: Request):
+    """Host-only: restart the post-end upload window (a guest who dropped off
+    or is on a slow link can then finish). Only meaningful once ended."""
+    data = await request.json()
+    session = get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if not _is_host(data.get("host_token", ""), session):
+        raise HTTPException(status_code=403, detail="Not authorized")
+    if not session.ended:
+        raise HTTPException(status_code=409, detail="Session has not ended")
+    await reopen_uploads(session_id)
+    return JSONResponse({"reopened": True})
 
 
 @router.get("/api/session/{session_id}/assembly-status")

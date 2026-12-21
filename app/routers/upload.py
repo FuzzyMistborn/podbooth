@@ -78,6 +78,11 @@ def _require_joined_participant(session, participant: str, identity: str = "") -
         # existed (migrated from an older sessions.json) — treat that as
         # long past the grace window rather than granting it unrestricted
         # upload access forever.
+        if session.uploads_reopened_at:
+            try:
+                ended_at = max(ended_at or datetime.min, datetime.fromisoformat(session.uploads_reopened_at))
+            except ValueError:
+                pass
         if ended_at is None or datetime.now() - ended_at > _POST_END_UPLOAD_GRACE:
             raise HTTPException(status_code=403, detail="Session has ended")
 
@@ -107,6 +112,14 @@ def _touch_upload(directory: Path) -> None:
     _upload_activity[str(directory)] = time.monotonic()
 
 
+# What each guest's browser last reported about its own post-stop upload pass
+# (POST /api/upload/progress). Far better evidence than inferring from chunk
+# arrivals: it also covers a guest between chunks, on direct-to-cloud, or
+# whose tab died mid-upload (reported "uploading", then silence = stalled).
+_client_upload_state: dict[str, dict] = {}
+_CLIENT_HEARTBEAT_STALE_S = 20
+
+
 def session_wrap_up_state(session) -> list[dict]:
     """Per-participant "is anything still in flight?" for a session.
 
@@ -121,14 +134,26 @@ def session_wrap_up_state(session) -> list[dict]:
     out = []
     for pdir in sorted(p for p in session_path.iterdir() if p.is_dir()):
         last = _upload_activity.get(str(pdir))
-        if last is not None and now - last <= _UPLOAD_ACTIVE_WINDOW_S:
+        rep = _client_upload_state.get(str(pdir))
+        extra = {}
+        if rep and rep["state"] == "uploading":
+            if now - rep["seen"] <= _CLIENT_HEARTBEAT_STALE_S or (
+                    last is not None and now - last <= _UPLOAD_ACTIVE_WINDOW_S):
+                state = "uploading"
+            else:
+                state = "stalled"  # said it was uploading, then went silent
+            extra = {"fraction": rep["fraction"], "bytes_done": rep["bytes_done"],
+                     "bytes_total": rep["bytes_total"]}
+        elif rep and rep["state"] == "error":
+            state = "failed"
+        elif last is not None and now - last <= _UPLOAD_ACTIVE_WINDOW_S:
             state = "uploading"
         elif (has_assembly_task(pdir) or is_merging(pdir)
               or any("_chunk_" in f.name for f in pdir.iterdir() if f.is_file())):
             state = "processing"
         else:
             state = "idle"
-        out.append({"participant": pdir.name, "state": state})
+        out.append({"participant": pdir.name, "state": state, **extra})
     return out
 
 
@@ -169,7 +194,7 @@ def purge_session_state(session_dir: Path) -> None:
     dict-key deletion doesn't invalidate the object itself.
     """
     prefix = str(session_dir) + "/"  # participant dirs live one level under the session dir
-    for d in (_merge_locks, _epoch_take_map, _dir_take_counter, _assembly_progress, _upload_activity):
+    for d in (_merge_locks, _epoch_take_map, _dir_take_counter, _assembly_progress, _upload_activity, _client_upload_state):
         stale = [k for k in d if str(k[0] if isinstance(k, tuple) else k).startswith(prefix)]
         for k in stale:
             del d[k]
@@ -469,6 +494,36 @@ def participant_dir(session, participant: str, identity: str = "") -> Path:
         if not marker.exists():
             marker.write_text(identity)
     return path
+
+
+@router.post("/progress")
+async def report_upload_progress(request: Request):
+    """A guest's browser reporting its own upload pass (every few seconds
+    while it runs, and once more when it finishes) so the host can see who is
+    still sending, how far along, and who has gone silent."""
+    data = await request.json()
+    session = get_session(str(data.get("session_id", "")))
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    participant = str(data.get("participant", ""))
+    identity = str(data.get("identity", ""))
+    _require_joined_participant(session, participant, identity)
+    state = data.get("state")
+    if state not in ("uploading", "idle", "error"):
+        raise HTTPException(status_code=400, detail="Invalid state")
+
+    def _num(v):
+        return max(0, int(v)) if isinstance(v, (int, float)) and v == v else 0
+    directory = _resolve_participant_dir(session, participant, identity)
+    frac = data.get("fraction")
+    _client_upload_state[str(directory)] = {
+        "state": state,
+        "fraction": max(0.0, min(1.0, float(frac))) if isinstance(frac, (int, float)) and frac == frac else None,
+        "bytes_done": _num(data.get("bytes_done")),
+        "bytes_total": _num(data.get("bytes_total")),
+        "seen": time.monotonic(),
+    }
+    return JSONResponse({"ok": True})
 
 
 @router.get("/chunks")
