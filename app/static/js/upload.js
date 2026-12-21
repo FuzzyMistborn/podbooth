@@ -927,9 +927,41 @@ function _resetUploadProgress() {
 // state of *this* recording rather than being re-read later mid-pass.
 function _uploadAllRecordedChunks(epoch = recordingEpoch, screenEpochs = (typeof screenEpochHistory !== 'undefined' ? screenEpochHistory.slice() : [])) {
   if (_uploadPass.epoch === epoch && _uploadPass.promise) return _uploadPass.promise;
-  const promise = _doUploadAllRecordedChunks(epoch, screenEpochs);
+  const promise = _withUploadHeartbeat(_doUploadAllRecordedChunks(epoch, screenEpochs));
   _uploadPass = { epoch, promise };
   return promise;
+}
+
+// Tell the server how this tab's upload pass is going (every few seconds
+// while it runs, then once more with the outcome) so the host's dashboard can
+// show who is still sending, how far along, and who went silent. Purely
+// informational and best-effort: a failed report never affects the upload.
+const UPLOAD_HEARTBEAT_MS = 5000;
+function _sendUploadProgress(state) {
+  const p = _uploadProgress();
+  return _fetchWithTimeout('/api/upload/progress', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      session_id: SESSION_ID, participant: displayName, identity, state,
+      fraction: p.fraction,
+      bytes_done: Math.min(uploadStats.bytesTotal || 0, (uploadStats.bytesDone || 0) + _uploadInFlightBytes),
+      bytes_total: uploadStats.bytesTotal || 0,
+    }),
+  }).catch(() => {});
+}
+
+function _withUploadHeartbeat(passPromise) {
+  _sendUploadProgress('uploading');
+  const timer = setInterval(() => _sendUploadProgress('uploading'), UPLOAD_HEARTBEAT_MS);
+  const finish = () => {
+    clearInterval(timer);
+    return _sendUploadProgress(uploadHasError ? 'error' : 'idle');
+  };
+  return passPromise.then(
+    v => { finish(); return v; },
+    e => { uploadHasError = true; finish(); throw e; },
+  );
 }
 
 // Upload every chunk this tab captured for the given recording

@@ -26,6 +26,7 @@ class Session:
     recording: bool = False
     ended: bool = False
     ended_at: str = ""       # ISO timestamp; set when end_session() runs
+    uploads_reopened_at: str = ""  # ISO; host re-opened the post-end upload window
     participants: dict = field(default_factory=dict)   # display name -> joined_at iso
     identities: dict = field(default_factory=dict)     # LiveKit identity -> display name
     pending_guests: dict = field(default_factory=dict) # identity -> {display_name, requested_at}
@@ -177,6 +178,15 @@ async def end_session(session_id: str):
             session.ended = True
             session.ended_at = datetime.now().isoformat()
             session.recording = False
+            await _save()
+
+
+async def reopen_uploads(session_id: str):
+    """Restart the post-end upload grace window (host action)."""
+    async with _lock:
+        session = _sessions.get(session_id)
+        if session and session.ended:
+            session.uploads_reopened_at = datetime.now().isoformat()
             await _save()
 
 

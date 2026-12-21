@@ -109,3 +109,15 @@ def test_two_guests_with_same_display_name_get_separate_directories(client, sess
 
     bob_dirs = [p for p in recordings_dir.glob("test-session/Bob*") if p.is_dir()]
     assert len(bob_dirs) == 2, f"expected two separate Bob directories, found {bob_dirs}"
+
+
+def test_chunk_upload_marks_participant_as_uploading(client, session, recordings_dir):
+    # What lets the host's End Session warn "Alice is still uploading": the
+    # server can't see the guest's browser, only that chunks are arriving.
+    from app.routers import upload
+    upload._upload_activity.clear()
+    assert all(p["state"] != "uploading" for p in upload.session_wrap_up_state(session))
+    assert _post_chunk(client, chunk_index=0).status_code == 200
+    states = {p["participant"]: p["state"] for p in upload.session_wrap_up_state(session)}
+    assert states["Alice"] == "uploading"
+    upload._upload_activity.clear()
