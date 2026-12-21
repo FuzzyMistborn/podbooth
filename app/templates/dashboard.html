@@ -29,15 +29,13 @@
   margin-right: 4px;
   border-right: 1px solid var(--border);
 }
-.action-group:last-child, .action-group-end { border-right: none; padding-right: 0; margin-right: 0; }
-.action-group-end { margin-left: auto; }
+.action-group:last-child { border-right: none; padding-right: 0; margin-right: 0; }
 .action-group > * { flex: none; }
 @media (min-width: 761px) { .action-group { flex-wrap: nowrap; } }
 /* Narrow screens: each group wraps as its own row, no vertical dividers. */
 @media (max-width: 760px) {
   .session-card-actions { gap: 10px; }
   .action-group { border-right: none; padding-right: 0; margin-right: 0; flex-wrap: wrap; width: 100%; }
-  .action-group-end { margin-left: 0; justify-content: flex-end; }
   .wrapup-head { flex-direction: column; align-items: flex-start; }
   .wrapup-name { flex-basis: 90px; }
 }
@@ -313,7 +311,7 @@
         </div>
         {% endif %}
 
-        <div class="action-group action-group-end">
+        <div class="action-group">
           {# ── More actions dropdown ── #}
         {% set has_more = session.ended or cloud_upload_enabled %}
         {% if has_more %}
