@@ -94,6 +94,44 @@ _merge_locks: dict[str, asyncio.Lock] = {}
 _merge_in_progress: set[str] = set()
 
 
+# When each participant directory last received an upload request (chunk,
+# finalize or direct-to-cloud start), monotonic seconds. The server can't see
+# a guest's browser, so "uploaded something in the last few seconds" is its
+# only evidence that someone is mid-upload — used to warn a host before they
+# end the session (see session_wrap_up_state).
+_upload_activity: dict[str, float] = {}
+_UPLOAD_ACTIVE_WINDOW_S = 30
+
+
+def _touch_upload(directory: Path) -> None:
+    _upload_activity[str(directory)] = time.monotonic()
+
+
+def session_wrap_up_state(session) -> list[dict]:
+    """Per-participant "is anything still in flight?" for a session.
+
+    state is "uploading" (an upload request arrived within the last
+    _UPLOAD_ACTIVE_WINDOW_S seconds), "processing" (server-side assembly still
+    running) or "idle". Uploading wins over processing since it's the one a
+    host ending the session can actually interrupt."""
+    session_path = Path(settings.recordings_dir) / session.dir_name
+    if not session_path.is_dir():
+        return []
+    now = time.monotonic()
+    out = []
+    for pdir in sorted(p for p in session_path.iterdir() if p.is_dir()):
+        last = _upload_activity.get(str(pdir))
+        if last is not None and now - last <= _UPLOAD_ACTIVE_WINDOW_S:
+            state = "uploading"
+        elif (has_assembly_task(pdir) or is_merging(pdir)
+              or any("_chunk_" in f.name for f in pdir.iterdir() if f.is_file())):
+            state = "processing"
+        else:
+            state = "idle"
+        out.append({"participant": pdir.name, "state": state})
+    return out
+
+
 def is_merging(directory: Path) -> bool:
     """True if any epoch under this directory currently has a merge running."""
     prefix = f"{directory}|"
@@ -131,7 +169,7 @@ def purge_session_state(session_dir: Path) -> None:
     dict-key deletion doesn't invalidate the object itself.
     """
     prefix = str(session_dir) + "/"  # participant dirs live one level under the session dir
-    for d in (_merge_locks, _epoch_take_map, _dir_take_counter, _assembly_progress):
+    for d in (_merge_locks, _epoch_take_map, _dir_take_counter, _assembly_progress, _upload_activity):
         stale = [k for k in d if str(k[0] if isinstance(k, tuple) else k).startswith(prefix)]
         for k in stale:
             del d[k]
@@ -518,6 +556,7 @@ async def upload_chunk(
     _validate_epoch(epoch)
 
     directory = participant_dir(session, participant, identity)
+    _touch_upload(directory)
 
     # Aggregate cap: _MAX_CHUNK_BYTES above only bounds a single chunk, so
     # anyone holding a valid session ID could otherwise write unlimited
@@ -667,6 +706,7 @@ def _parse_finalize(data: dict) -> _Finalize:
     _validate_epoch(epoch)
 
     directory = participant_dir(session, participant, identity)
+    _touch_upload(directory)
 
     # Persist start_time_ms so _try_merge_av can align audio to video.
     start_time_ms = data.get("start_time_ms")
@@ -818,6 +858,7 @@ async def cloud_upload_start(request: Request):
         raise HTTPException(status_code=400, detail="Invalid total_size")
 
     directory = participant_dir(session, participant, identity)
+    _touch_upload(directory)
     if settings.max_participant_upload_gb > 0:
         cap_bytes = int(settings.max_participant_upload_gb * 1024 ** 3)
         existing_bytes = await asyncio.to_thread(_dir_size_bytes, directory)

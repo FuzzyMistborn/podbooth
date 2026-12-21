@@ -866,6 +866,26 @@ async def verify_recordings(session_id: str, _: None = Depends(require_host)):
     return JSONResponse({"issues": issues})
 
 
+@router.get("/api/session/{session_id}/wrap-up-status")
+async def wrap_up_status_route(session_id: str, request: Request):
+    """Host-only: who is still uploading / being processed. The End Session
+    buttons call this first so the host can be warned before ending."""
+    session = get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    host_token = request.headers.get("X-Host-Token") or request.query_params.get("host_token", "")
+    if not _is_host(host_token, session):
+        raise HTTPException(status_code=403, detail="Not authorized")
+    from app.routers.upload import session_wrap_up_state
+    participants = session_wrap_up_state(session)
+    return JSONResponse({
+        "ended": session.ended,
+        "recording": session.recording,
+        "participants": participants,
+        "busy": any(p["state"] != "idle" for p in participants),
+    })
+
+
 @router.get("/api/session/{session_id}/assembly-status")
 async def assembly_status_route(session_id: str, participant: str = "", identity: str = ""):
     """Whether server-side assembly is still running, with a progress meter.

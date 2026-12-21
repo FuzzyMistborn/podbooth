@@ -1249,9 +1249,20 @@ async function leaveSession() {
 
 async function endSession() {
   const busy = uploadPending || isRecording;
-  const msg = busy
+  let msg = busy
     ? 'End this session for everyone? Recordings will finish uploading before you are redirected.'
     : 'End this session for everyone?';
+  // Warn if a guest is mid-upload (best-effort; the generic prompt is the fallback)
+  try {
+    const r = await fetch(`/api/session/${SESSION_ID}/wrap-up-status`, { headers: { 'X-Host-Token': HOST_TOKEN } });
+    if (r.ok) {
+      const st = await r.json();
+      const up = st.participants.filter(p => p.state === 'uploading').map(p => p.participant);
+      if (up.length) {
+        msg = `${up.join(', ')} ${up.length > 1 ? 'are' : 'is'} still uploading. If they close their tab before it finishes they may lose their recording.\n\nEnd the session for everyone anyway?`;
+      }
+    }
+  } catch (e) {}
   if (!confirm(msg)) return;
 
   if (isRecording) {

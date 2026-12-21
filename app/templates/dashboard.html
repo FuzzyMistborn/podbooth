@@ -723,8 +723,21 @@ function _deleteModalEsc(e) {
 }
 
 async function endSessionFromDashboard(sessionId, hostToken, btn) {
-  if (!confirm('End this session for everyone? Participants will be disconnected and uploads/assembly will finish.')) return;
-  btn.disabled = true; btn.textContent = 'Ending…';
+  btn.disabled = true;
+  let msg = 'End this session for everyone? Participants will be disconnected.';
+  try {
+    const r = await fetch(`/api/session/${sessionId}/wrap-up-status`, {headers: {'X-Host-Token': hostToken}});
+    if (r.ok) {
+      const st = await r.json();
+      const names = (state) => st.participants.filter(p => p.state === state).map(p => p.participant);
+      const up = names('uploading'), proc = names('processing');
+      if (up.length) msg = `${up.join(', ')} ${up.length > 1 ? 'are' : 'is'} still uploading. Ending now stops new uploads from being accepted after a 2-hour grace period, and anyone who closes their tab before finishing may lose their recording.\n\nEnd the session anyway?`;
+      else if (proc.length) msg = `Still processing recordings for ${proc.join(', ')}. You can end now, but wait for processing to finish before exporting.\n\nEnd the session?`;
+      else if (st.recording) msg = 'Recording is still running. Ending will stop it and participants will upload their recordings.\n\nEnd the session?';
+    }
+  } catch (e) { /* warning is best-effort; fall back to the generic prompt */ }
+  if (!confirm(msg)) { btn.disabled = false; return; }
+  btn.textContent = 'Ending…';
   try {
     const r = await fetch(`/api/session/${sessionId}/end`, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
