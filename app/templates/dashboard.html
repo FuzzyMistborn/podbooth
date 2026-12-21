@@ -24,15 +24,23 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding-right: 14px;
-  margin-right: 6px;
+  gap: 6px;
+  padding-right: 12px;
+  margin-right: 4px;
   border-right: 1px solid var(--border);
 }
 .action-group:last-child, .action-group-end { border-right: none; padding-right: 0; margin-right: 0; }
 .action-group-end { margin-left: auto; }
 .action-group > * { flex: none; }
-.action-group { flex-wrap: nowrap; }
+@media (min-width: 761px) { .action-group { flex-wrap: nowrap; } }
+/* Narrow screens: each group wraps as its own row, no vertical dividers. */
+@media (max-width: 760px) {
+  .session-card-actions { gap: 10px; }
+  .action-group { border-right: none; padding-right: 0; margin-right: 0; flex-wrap: wrap; width: 100%; }
+  .action-group-end { margin-left: 0; justify-content: flex-end; }
+  .wrapup-head { flex-direction: column; align-items: flex-start; }
+  .wrapup-name { flex-basis: 90px; }
+}
 .wrapping .wrapup-lock { display: none; }
 .wrapup {
   margin-top: 16px;
@@ -51,13 +59,6 @@
 .wrapup-state { color: var(--text-2); font-size: 12px; white-space: nowrap; }
 .wrapup-row[data-state="idle"] .wrapup-state { color: var(--green, #22c55e); }
 .wrapup-row[data-state="stalled"] .wrapup-state, .wrapup-row[data-state="failed"] .wrapup-state { color: var(--red, #ef4444); }
-.action-group-label {
-  font-size: 10px;
-  font-family: var(--font-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-3);
-}
 .s3-panel {
   padding: 0.75rem 0.9rem;
   background: var(--bg);
@@ -261,7 +262,6 @@
 
         {% if session.ended and files %}
         <div class="action-group wrapup-lock">
-          <span class="action-group-label">Files</span>
           <a href="/download-zip/{{ session.id }}" class="btn-secondary">Download All</a>
           <div class="export-split-btn">
           <div class="export-split-group">
@@ -304,7 +304,6 @@
 
         {% if session.ended and (s3_enabled or (files and cloud_upload_enabled)) %}
         <div class="action-group wrapup-lock">
-          <span class="action-group-label">Deliver</span>
           {% if s3_enabled %}
           <button class="btn-portal" onclick="toggleS3Panel('{{ session.id }}', this)">☁ Editor Portal</button>
           {% endif %}
