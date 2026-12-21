@@ -226,6 +226,14 @@
   </div>
   {% endif %}
 
+  <!-- Upload status per participant (host) -->
+  {% if is_host %}
+  <div class="files-panel uploads-panel" id="uploads-panel" style="display:none">
+    <div class="files-panel-header">Uploads</div>
+    <ul class="wrapup-list" id="uploads-list"></ul>
+  </div>
+  {% endif %}
+
   <!-- Waiting room — guests who have requested to join (host only) -->
   {% if is_host %}
   <div class="waitroom-panel" id="waitroom-panel" style="display:none">
@@ -400,6 +408,7 @@
     <div class="controls-right">
       {% if is_host %}
       <button class="btn-share" id="btn-waitroom" style="display:none">Waiting <span id="waitroom-badge" class="files-badge"></span></button>
+      <button class="btn-share" id="btn-uploads" style="display:none" title="Who is still uploading their recording">Uploads <span id="uploads-badge" class="files-badge uploads-badge"></span></button>
       <button class="btn-share" id="btn-files">Files <span id="files-badge" class="files-badge" style="display:none"></span></button>
       <div class="share-menu-wrap" id="share-menu-wrap">
         <button class="btn-share" id="btn-show-share">Share</button>
@@ -509,6 +518,8 @@
 <script src="/static/js/recording.js?v={{ asset_v }}" defer></script>
 <script src="/static/js/upload.js?v={{ asset_v }}" defer></script>
 <script src="/static/js/chat.js?v={{ asset_v }}" defer></script>
+<script src="/static/js/wrapup.js?v={{ asset_v }}" defer></script>
+<script src="/static/js/uploads-panel.js?v={{ asset_v }}" defer></script>
 <script src="/static/js/ui.js?v={{ asset_v }}" defer></script>
 <script src="/static/js/studio.js?v={{ asset_v }}" defer></script>
 <script>

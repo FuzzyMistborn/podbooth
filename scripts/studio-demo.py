@@ -37,7 +37,24 @@ LIVEKIT_TAG = re.compile(r'<script\s+src="https://cdn\.jsdelivr\.net/npm/livekit
 MIME = {".js": "application/javascript", ".css": "text/css", ".html": "text/html", ".png": "image/png",
         ".ico": "image/x-icon", ".svg": "image/svg+xml", ".json": "application/json", ".woff2": "font/woff2"}
 
-state = {"recording": False, "ended": False}
+state = {"recording": False, "ended": False, "stopped_at": None}
+
+
+def fake_wrap_up_status() -> dict:
+    """Scripted upload progress after the host stops a recording, so the studio's
+    Uploads panel can be tried: Alice uploads for ~40s, Bob finishes within ~10s,
+    Carol goes silent (shown as 'No response'). Before any stop: nothing active."""
+    if state["stopped_at"] is None:
+        people = [{"participant": n, "state": "idle"} for n in ("Alice", "Bob", "Carol")]
+    else:
+        t = time.time() - state["stopped_at"]
+        alice = ({"participant": "Alice", "state": "uploading", "fraction": round(t / 40, 2)}
+                 if t < 40 else {"participant": "Alice", "state": "idle"})
+        bob = ({"participant": "Bob", "state": "uploading", "fraction": round(t / 10, 2)}
+               if t < 10 else {"participant": "Bob", "state": "idle"})
+        people = [alice, bob, {"participant": "Carol", "state": "stalled"}]
+    return {"ended": state["ended"], "recording": state["recording"], "participants": people,
+            "busy": any(p["state"] != "idle" for p in people), "uploads_open": True}
 
 
 def render_studio(is_host: bool, base_url: str) -> bytes:
@@ -119,6 +136,8 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/dashboard"):
             return self._send(200, b"<p style='font:16px sans-serif;padding:2em'>Session ended (studio demo) - "
                                    b"<a href='/'>back to the demo</a></p>", "text/html")
+        if path == f"/api/session/{SID}/wrap-up-status":
+            return self._json(fake_wrap_up_status())
         if path.startswith("/api/"):
             return self._json({})
         return self._send(404, b"not found", "text/plain")
@@ -130,7 +149,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"token": fake_token(body.get("identity", "user"), body.get("display_name", "User"),
                                                    bool(body.get("host_token")))})
         if path == f"/api/session/{SID}/recording":
+            was = state["recording"]
             state["recording"] = body.get("action") == "start"
+            if was and not state["recording"]:
+                state["stopped_at"] = time.time()  # starts the scripted upload progress
+            elif state["recording"]:
+                state["stopped_at"] = None
             return self._json({"recording": state["recording"]})
         if path == f"/api/session/{SID}/end":
             state["ended"] = True

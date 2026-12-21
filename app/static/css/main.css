@@ -3444,3 +3444,18 @@ kbd {
 @media (max-width: 600px) {
   body.chat-open { --chat-w: 0px; }
 }
+
+/* ── Upload status rows (dashboard wrap-up panel + studio Uploads panel) ── */
+.wrapup-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.wrapup-row { display: flex; align-items: center; gap: 12px; font-size: 13px; }
+.wrapup-name { flex: 0 0 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wrapup-bar { flex: 1; height: 6px; background: var(--bg-3); border-radius: 3px; overflow: hidden; }
+.wrapup-bar > div { height: 100%; background: var(--accent); transition: width 0.4s; }
+.wrapup-state { color: var(--text-2); font-size: 12px; white-space: nowrap; }
+.wrapup-row[data-state="idle"] .wrapup-state { color: var(--green, #22c55e); }
+.wrapup-row[data-state="stalled"] .wrapup-state, .wrapup-row[data-state="failed"] .wrapup-state { color: var(--red, #ef4444); }
+.uploads-panel { min-width: 340px; gap: 10px; }
+.uploads-panel .wrapup-name { flex-basis: 110px; }
+.uploads-badge.busy { background: var(--accent); }
+.uploads-badge.ok, .uploads-badge.idle { background: var(--green, #22c55e); color: #000; }
+.uploads-badge.problem { background: var(--red, #ef4444); }
