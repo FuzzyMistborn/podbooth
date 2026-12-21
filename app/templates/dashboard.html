@@ -3,24 +3,43 @@
 {% block head %}
 <style>
 .s3-delivery-section {
-  margin: 0.75rem 0;
+  margin: 12px 0 0;
   border: 1px solid var(--border);
   border-radius: 8px;
   overflow: hidden;
 }
-.s3-toggle-btn {
-  width: 100%;
-  text-align: left;
-  background: var(--bg-1);
-  color: var(--text-2);
-  border: none;
-  padding: 0.6rem 0.9rem;
-  font-size: 0.85rem;
+.btn-portal {
+  background: rgba(232,93,0,0.12);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 7px 13px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.15s;
 }
-.s3-toggle-btn:hover { background: var(--bg-3); }
+.btn-portal:hover, .btn-portal.active { background: rgba(232,93,0,0.25); }
+.action-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-right: 14px;
+  margin-right: 6px;
+  border-right: 1px solid var(--border);
+}
+.action-group:last-child, .action-group-end { border-right: none; padding-right: 0; margin-right: 0; }
+.action-group-end { margin-left: auto; }
+.action-group > * { flex: none; }
+.action-group { flex-wrap: nowrap; }
+.action-group-label {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
 .s3-panel {
   padding: 0.75rem 0.9rem;
   background: var(--bg);
@@ -196,14 +215,96 @@
       {% endif %}
       {% endif %}
 
+      <div class="session-card-actions">
+        {% if not session.ended %}
+        <div class="action-group">
+          <a href="/join/{{ session.id }}?host_token={{ session.host_token }}" class="btn-primary">Join as Host</a>
+          <button class="btn-secondary" onclick="copyJoinLink('{{ session.id }}', this)">Copy Guest Link</button>
+          <button class="btn-secondary btn-end" onclick="endSessionFromDashboard('{{ session.id }}', '{{ session.host_token }}', this)">End Session</button>
+        </div>
+        {% endif %}
+
+        {% if session.ended and files %}
+        <div class="action-group">
+          <span class="action-group-label">Files</span>
+          <a href="/download-zip/{{ session.id }}" class="btn-secondary">Download All</a>
+          <div class="export-split-btn">
+          <div class="export-split-group">
+            <span class="btn-export" style="cursor:default">Export for Editing</span>
+            <button class="export-split-caret" style="display:flex" onclick="toggleNleDropdown('{{ session.id }}', event)">
+              <svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="0,0 5,6 10,0"/></svg>
+            </button>
+          </div>
+          <div class="export-split-dropdown" id="nle-dd-{{ session.id }}" style="display:none">
+            <a class="export-dropdown-item" href="/api/session/{{ session.id }}/export-otio">OpenTimelineIO (.otio)</a>
+            <a class="export-dropdown-item" href="/api/session/{{ session.id }}/export-fcpxml">Final Cut Pro (.fcpxml)</a>
+            <a class="export-dropdown-item" href="/api/session/{{ session.id }}/export-reaper">Reaper (.rpp)</a>
+          </div>
+        </div>
+          {% set has_grid = files | selectattr("type", "equalto", "video") | map(attribute="participant") | unique | list | length >= 2 %}
+        {% set has_audio = files | selectattr("type", "equalto", "audio") | list | length > 0 %}
+          {% if has_grid or has_audio %}
+        <div class="export-split-btn" data-export-menu="{{ session.id }}">
+          <div class="export-split-group">
+            <button class="btn-export export-menu-toggle" onclick="toggleExportDropdown('{{ session.id }}', event)">
+              <span class="export-menu-label">Export</span>
+              <svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="0,0 5,6 10,0"/></svg>
+            </button>
+          </div>
+          {# Clicks inside stay inside, so progress and the download link remain visible #}
+          <div class="export-split-dropdown" style="display:none" onclick="event.stopPropagation()">
+            {% if has_grid %}
+            <button class="export-dropdown-item" data-export="grid" onclick="exportClick('{{ session.id }}', 'grid')">Grid video (.mp4)</button>
+            <button class="export-dropdown-item" data-re-export="grid" style="display:none" onclick="startExport('{{ session.id }}', 'grid')">Re-export grid</button>
+            {% endif %}
+            {% if has_audio %}
+            <button class="export-dropdown-item" data-export="audio" onclick="exportClick('{{ session.id }}', 'audio')">Multitrack audio (.mka)</button>
+            <button class="export-dropdown-item" data-re-export="audio" style="display:none" onclick="startExport('{{ session.id }}', 'audio')">Re-export audio</button>
+            {% endif %}
+          </div>
+        </div>
+        {% endif %}
+        </div>
+        {% endif %}
+
+        {% if session.ended and (s3_enabled or (files and cloud_upload_enabled)) %}
+        <div class="action-group">
+          <span class="action-group-label">Deliver</span>
+          {% if s3_enabled %}
+          <button class="btn-portal" onclick="toggleS3Panel('{{ session.id }}', this)">☁ Editor Portal</button>
+          {% endif %}
+          {% if files and cloud_upload_enabled %}
+          <button class="btn-secondary" id="cloud-up-{{ session.id }}" onclick="startCloudUpload('{{ session.id }}', this)">Upload to Cloud</button>
+          {% endif %}
+        </div>
+        {% endif %}
+
+        <div class="action-group action-group-end">
+          {# ── More actions dropdown ── #}
+        {% set has_more = (session.ended and whisperx_enabled) or cloud_upload_enabled %}
+        {% if has_more %}
+        <div class="more-actions-wrap">
+          <button class="btn-secondary btn-more-actions" onclick="toggleMoreActions('{{ session.id }}', event)" title="More actions">⋯</button>
+          <div class="more-actions-dropdown" id="more-dd-{{ session.id }}" style="display:none">
+            {% if session.ended and whisperx_enabled %}
+            <button class="export-dropdown-item" id="retx-{{ session.id }}" onclick="closeMoreActions('{{ session.id }}'); retranscribe('{{ session.id }}', '{{ session.host_token }}', document.getElementById('retx-{{ session.id }}'))">Retranscribe Audio</button>
+            {% endif %}
+            {% if cloud_upload_enabled %}
+            <button class="export-dropdown-item" onclick="closeMoreActions('{{ session.id }}'); copyUploadLink('{{ base_url }}/local-upload/{{ session.id }}?token={{ session.upload_token }}', this)">Copy Upload Link</button>
+            {% endif %}
+          </div>
+        </div>
+        {% endif %}
+        <button class="btn-danger" data-session-id="{{ session.id }}" data-host-token="{{ session.host_token }}" data-title="{{ session.title }}" onclick="deleteSession(this.dataset.sessionId, this.dataset.hostToken, this.dataset.title)">Delete</button>
+        </div>
+      </div>
       {% if s3_enabled %}
       <div class="s3-delivery-section">
-        <button class="s3-toggle-btn" onclick="toggleS3Panel('{{ session.id }}', this)">☁ File Delivery</button>
         <div class="s3-panel" id="s3-panel-{{ session.id }}" style="display:none">
 
           <!-- Editor link subsection -->
           <div class="s3-subsection">
-            <div class="s3-subsection-title">Editor Link</div>
+            <div class="s3-subsection-title">Editor Portal</div>
             {% if session.editor_token_hash %}
             <div class="s3-editor-existing" id="s3-editor-existing-{{ session.id }}">
               <span class="s3-expiry-label">Expires: {{ session.r2_expires_at[:10] if session.r2_expires_at else "unknown" }}</span>
@@ -231,74 +332,6 @@
         </div>
       </div>
       {% endif %}
-
-      <div class="session-card-actions">
-        {% if files %}
-        <a href="/download-zip/{{ session.id }}" class="btn-secondary">Download All</a>
-        <div class="export-split-btn">
-          <div class="export-split-group">
-            <span class="btn-export" style="cursor:default">Export for Editing</span>
-            <button class="export-split-caret" style="display:flex" onclick="toggleNleDropdown('{{ session.id }}', event)">
-              <svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="0,0 5,6 10,0"/></svg>
-            </button>
-          </div>
-          <div class="export-split-dropdown" id="nle-dd-{{ session.id }}" style="display:none">
-            <a class="export-dropdown-item" href="/api/session/{{ session.id }}/export-otio">OpenTimelineIO (.otio)</a>
-            <a class="export-dropdown-item" href="/api/session/{{ session.id }}/export-fcpxml">Final Cut Pro (.fcpxml)</a>
-            <a class="export-dropdown-item" href="/api/session/{{ session.id }}/export-reaper">Reaper (.rpp)</a>
-          </div>
-        </div>
-        {% endif %}
-        {% set has_grid = files | selectattr("type", "equalto", "video") | map(attribute="participant") | unique | list | length >= 2 %}
-        {% set has_audio = files | selectattr("type", "equalto", "audio") | list | length > 0 %}
-        {% if has_grid or has_audio %}
-        <div class="export-split-btn" data-export-menu="{{ session.id }}">
-          <div class="export-split-group">
-            <button class="btn-export export-menu-toggle" onclick="toggleExportDropdown('{{ session.id }}', event)">
-              <span class="export-menu-label">Export</span>
-              <svg viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="0,0 5,6 10,0"/></svg>
-            </button>
-          </div>
-          {# Clicks inside stay inside, so progress and the download link remain visible #}
-          <div class="export-split-dropdown" style="display:none" onclick="event.stopPropagation()">
-            {% if has_grid %}
-            <button class="export-dropdown-item" data-export="grid" onclick="exportClick('{{ session.id }}', 'grid')">Grid video (.mp4)</button>
-            <button class="export-dropdown-item" data-re-export="grid" style="display:none" onclick="startExport('{{ session.id }}', 'grid')">Re-export grid</button>
-            {% endif %}
-            {% if has_audio %}
-            <button class="export-dropdown-item" data-export="audio" onclick="exportClick('{{ session.id }}', 'audio')">Multitrack audio (.mka)</button>
-            <button class="export-dropdown-item" data-re-export="audio" style="display:none" onclick="startExport('{{ session.id }}', 'audio')">Re-export audio</button>
-            {% endif %}
-          </div>
-        </div>
-        {% endif %}
-        {% if not session.ended %}
-        <a href="/join/{{ session.id }}?host_token={{ session.host_token }}" class="btn-secondary">Join as Host</a>
-        <button class="btn-secondary" onclick="copyJoinLink('{{ session.id }}', this)">Copy Guest Link</button>
-        {% endif %}
-
-        {% if files and cloud_upload_enabled %}
-        <button class="btn-secondary" id="cloud-up-{{ session.id }}" onclick="startCloudUpload('{{ session.id }}', this)">Upload to Cloud</button>
-        {% endif %}
-
-        {# ── More actions dropdown ── #}
-        {% set has_more = (session.ended and whisperx_enabled) or cloud_upload_enabled %}
-        {% if has_more %}
-        <div class="more-actions-wrap">
-          <button class="btn-secondary btn-more-actions" onclick="toggleMoreActions('{{ session.id }}', event)" title="More actions">⋯</button>
-          <div class="more-actions-dropdown" id="more-dd-{{ session.id }}" style="display:none">
-            {% if session.ended and whisperx_enabled %}
-            <button class="export-dropdown-item" id="retx-{{ session.id }}" onclick="closeMoreActions('{{ session.id }}'); retranscribe('{{ session.id }}', '{{ session.host_token }}', document.getElementById('retx-{{ session.id }}'))">Retranscribe Audio</button>
-            {% endif %}
-            {% if cloud_upload_enabled %}
-            <button class="export-dropdown-item" onclick="closeMoreActions('{{ session.id }}'); copyUploadLink('{{ base_url }}/local-upload/{{ session.id }}?token={{ session.upload_token }}', this)">Copy Upload Link</button>
-            {% endif %}
-          </div>
-        </div>
-        {% endif %}
-
-        <button class="btn-danger" data-session-id="{{ session.id }}" data-host-token="{{ session.host_token }}" data-title="{{ session.title }}" onclick="deleteSession(this.dataset.sessionId, this.dataset.hostToken, this.dataset.title)">Delete</button>
-      </div>
     </div>
     {% endfor %}
   </div>
@@ -689,6 +722,22 @@ function _deleteModalEsc(e) {
   if (e.key === 'Escape') cancelDelete();
 }
 
+async function endSessionFromDashboard(sessionId, hostToken, btn) {
+  if (!confirm('End this session for everyone? Participants will be disconnected and uploads/assembly will finish.')) return;
+  btn.disabled = true; btn.textContent = 'Ending…';
+  try {
+    const r = await fetch(`/api/session/${sessionId}/end`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({host_token: hostToken}),
+    });
+    if (!r.ok) throw new Error(r.status);
+    location.reload();
+  } catch (e) {
+    btn.disabled = false; btn.textContent = 'End Session';
+    alert('Could not end the session.');
+  }
+}
+
 function deleteSession(sessionId, hostToken, title) {
   _pendingDelete = { sessionId, hostToken };
   document.getElementById('delete-modal-name').textContent = title;
@@ -865,7 +914,7 @@ function toggleS3Panel(sessionId, btn) {
   if (!panel) return;
   const open = panel.style.display !== 'none';
   panel.style.display = open ? 'none' : '';
-  btn.textContent = '☁ File Delivery';
+  btn.classList.toggle('active', !open);
 }
 
 function copyS3Url(inputId, btn) {
