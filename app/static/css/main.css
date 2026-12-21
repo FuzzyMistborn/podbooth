@@ -324,12 +324,22 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .preview-wrap video.no-mirror { transform: none; }
 .mirror-toggle {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   gap: 8px;
   font-size: 13px;
   color: var(--text-1, inherit);
   cursor: pointer;
 }
+.mirror-toggle input[type="checkbox"] {
+  width: auto;
+  flex: none;
+  padding: 0;
+  margin: 0;
+  align-self: flex-start;
+  margin-top: 2px;
+}
+.mirror-toggle .mirror-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mirror-toggle .mirror-label { white-space: nowrap; }
 .mirror-toggle .mirror-hint { color: var(--text-3); font-size: 12px; }
 .preview-overlay {
   position: absolute;
@@ -1287,11 +1297,26 @@ body.no-mirror .participant-tile.local video { transform: none; }
   gap: 8px;
   align-items: center;
 }
+/* One size for every action button: fixed height, same font, centered. */
+.session-card-actions .btn-primary,
 .session-card-actions .btn-secondary,
-.session-card-actions .btn-danger {
-  padding: 7px 13px;
+.session-card-actions .btn-danger,
+.session-card-actions .btn-portal,
+.session-card-actions .export-split-group {
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 13px;
+  font-family: var(--font-ui);
   font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
+.session-card-actions .export-split-group { padding: 0; }
+.session-card-actions .btn-export { height: 100%; padding: 0 13px; line-height: 1; display: inline-flex; align-items: center; }
+.session-card-actions .export-split-caret { height: 100%; }
 
 /* ── Toast ───────────────────────────────────────────────────── */
 .countdown-overlay {
