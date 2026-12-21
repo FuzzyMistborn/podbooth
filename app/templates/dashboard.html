@@ -30,6 +30,10 @@
   border-right: 1px solid var(--border);
 }
 .action-group:last-child { border-right: none; padding-right: 0; margin-right: 0; }
+/* Right-align the ⋯ / Delete group only when the page is wide enough that the
+   whole row fits on one line (the layout caps at 900px); when it wraps it
+   flows left like every other group. */
+@media (min-width: 900px) { .action-group:last-child { margin-left: auto; } }
 .action-group > * { flex: none; }
 @media (min-width: 761px) { .action-group { flex-wrap: nowrap; } }
 /* Narrow screens: each group wraps as its own row, no vertical dividers. */
