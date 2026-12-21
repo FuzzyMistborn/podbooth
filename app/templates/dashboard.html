@@ -53,14 +53,6 @@
 }
 .wrapup-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .wrapup-title { font-size: 13px; font-weight: 600; color: var(--text); }
-.wrapup-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.wrapup-row { display: flex; align-items: center; gap: 12px; font-size: 13px; }
-.wrapup-name { flex: 0 0 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wrapup-bar { flex: 1; height: 6px; background: var(--bg-3); border-radius: 3px; overflow: hidden; }
-.wrapup-bar > div { height: 100%; background: var(--accent); transition: width 0.4s; }
-.wrapup-state { color: var(--text-2); font-size: 12px; white-space: nowrap; }
-.wrapup-row[data-state="idle"] .wrapup-state { color: var(--green, #22c55e); }
-.wrapup-row[data-state="stalled"] .wrapup-state, .wrapup-row[data-state="failed"] .wrapup-state { color: var(--red, #ef4444); }
 .s3-panel {
   padding: 0.75rem 0.9rem;
   background: var(--bg);
@@ -93,6 +85,7 @@
 </style>
 {% endblock %}
 {% block content %}
+<script src="/static/js/wrapup.js?v={{ asset_v }}"></script>
 <div class="dashboard-layout">
   <div class="dash-header">
     <h2>Sessions</h2>
@@ -1188,29 +1181,8 @@ document.querySelectorAll('.session-card').forEach(card => {
 });
 
 // ── Wrap-up status (ended sessions still receiving uploads) ─────────────────
-const _WRAP_LABELS = {uploading: 'Uploading', processing: 'Processing', stalled: 'No response', failed: 'Upload failed', idle: 'Done'};
-
 function renderWrapUp(card, st) {
-  const list = card.querySelector('.wrapup-list');
-  if (!list) return;
-  list.innerHTML = '';
-  for (const p of st.participants) {
-    const li = document.createElement('li');
-    li.className = 'wrapup-row';
-    li.dataset.state = p.state;
-    const name = document.createElement('span'); name.className = 'wrapup-name'; name.textContent = p.participant;
-    li.appendChild(name);
-    if (p.state === 'uploading' && p.fraction != null) {
-      const bar = document.createElement('div'); bar.className = 'wrapup-bar';
-      const fill = document.createElement('div'); fill.style.width = Math.round(p.fraction * 100) + '%';
-      bar.appendChild(fill); li.appendChild(bar);
-    }
-    const state = document.createElement('span'); state.className = 'wrapup-state';
-    state.textContent = (_WRAP_LABELS[p.state] || p.state) +
-      (p.state === 'uploading' && p.fraction != null ? ` · ${Math.round(p.fraction * 100)}%` : '');
-    li.appendChild(state);
-    list.appendChild(li);
-  }
+  renderUploadRows(card.querySelector('.wrapup-list'), st.participants);
 }
 
 async function pollWrapUp(card) {

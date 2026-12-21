@@ -165,6 +165,21 @@ export function loadRecordingModules() {
   recordingLoaded = true;
 }
 
+// wrapup.js + uploads-panel.js (the host's studio Uploads panel). Needs
+// upload.js loaded too — it polls through _fetchWithTimeout.
+export function loadUploadsPanelModules() {
+  loadUploadModules();
+  loadScript('wrapup.js');
+  loadScript('uploads-panel.js');
+}
+
+// Re-evaluates uploads-panel.js so its module-level state (timer, "seen
+// activity" flag) starts fresh — top-level let/const in an indirect eval are
+// scoped to that eval, so re-running it is the only way to reset them.
+export function resetUploadsPanelState() {
+  loadScript('uploads-panel.js');
+}
+
 // ui.js on its own, for the timer logic. Everything it reads that studio.js
 // declares (timerState, timerQueue, the timer DOM refs, ...) comes from
 // installTimerGlobals below. Re-evaluating just redefines the same functions.
@@ -172,7 +187,7 @@ export function loadTimerModule() {
   loadScript('ui.js');
 }
 
-function fakeEl() {
+export function fakeEl() {
   const classes = new Set();
   return {
     textContent: '', innerHTML: '', style: {}, dataset: {}, value: '',

@@ -999,6 +999,7 @@ function setupControls() {
     btnRecord?.addEventListener('click', startRecording);
     btnStopRec?.addEventListener('click', stopRecording);
     btnEnd?.addEventListener('click', endSession);
+    setupUploadsPanel();
     btnShowShare?.addEventListener('click', e => {
       e.stopPropagation();
       const menu = document.getElementById('share-menu');
@@ -1120,6 +1121,8 @@ function closeAllPanels() {
   }
   const wp = document.getElementById('waitroom-panel');
   if (wp && wp.style.display !== 'none') { wp.style.display = 'none'; closed = true; }
+  const up = document.getElementById('uploads-panel');
+  if (up && up.style.display !== 'none') { up.style.display = 'none'; closed = true; }
   return closed;
 }
 

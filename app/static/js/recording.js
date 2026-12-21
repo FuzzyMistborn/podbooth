@@ -156,6 +156,7 @@ async function stopRecording() {
     recLog('stopRecording: broadcast failed: %s', e && e.message);
     console.warn('stopRecording: broadcast failed:', e);
   }
+  if (typeof nudgeUploadStatus === 'function') nudgeUploadStatus();
   try {
     await stopLocalRecording();
   } catch (e) {
