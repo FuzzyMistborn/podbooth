@@ -16,12 +16,13 @@ class FakeClient:
     def head_object(self, Bucket, Key):
         return {"ContentLength": self.size}
 
-    def download_file(self, bucket, key, filename, Callback=None, Config=None):
+    def download_fileobj(self, bucket, key, fileobj, Callback=None, Config=None):
+        self.target = fileobj.name
         if self.raises:
-            open(filename, "wb").write(b"half")
+            fileobj.write(b"half")
             raise self.raises
         data = self.write if self.write is not None else b"x" * self.size
-        open(filename, "wb").write(data)
+        fileobj.write(data)
         for i in range(0, len(data), 4):
             Callback(min(4, len(data) - i))
 
@@ -73,3 +74,12 @@ def test_client_config_sets_timeouts_and_adaptive_retries():
     cfg = s3.client_config()
     assert cfg.connect_timeout == 10 and cfg.read_timeout == 60
     assert cfg.retries["mode"] == "adaptive"
+
+
+def test_download_stages_in_our_own_part_file_not_a_random_one(patched, tmp_path):
+    """s3transfer's download_file would stage in "<dest>.part.<random>", which
+    the stale-file sweep can't recognise after a kill."""
+    client = patched(FakeClient(10))
+    dest = tmp_path / "audio_ep1_source.raw"
+    s3.download_object_to_path(KEY, dest)
+    assert client.target == str(dest) + ".part"

@@ -523,12 +523,19 @@ async function _throttleForUpload(bytes, cancelSignal = null) {
   });
 }
 
-// Statuses that retrying can't fix: the session is gone/ended, the caller
-// isn't who it says it is, or the participant's storage cap is full. Retrying
-// these burned the whole 10-minute budget per chunk (and the pool stops
-// starting new chunks while one is stuck), for nothing — the chunk stays in
-// IndexedDB for the next recovery pass either way.
+// Statuses that usually mean "not going to work" — the session ended, the
+// caller isn't who it says it is, the participant's storage cap is full. They
+// get a short, bounded retry rather than the full 10-minute budget, but not
+// zero retries: a proxy/WAF blip during a deploy answers 403/404 for a few
+// seconds, and the 403 "session ended" clears the moment the host presses
+// "Re-open uploads". Failing on the first one aborted the whole pass.
 const PERMANENT_UPLOAD_STATUSES = new Set([403, 404, 413]);
+const PERMANENT_STATUS_ATTEMPTS = 4;
+const PERMANENT_STATUS_BACKOFF_MS = 20 * 1000;  // ≈ 20s × jitter between the 4 attempts → ~1 minute total
+
+function _permanentStatusDelayMs() {
+  return PERMANENT_STATUS_BACKOFF_MS * (0.5 + Math.random());
+}
 
 // Linear backoff capped at 15s, ±50% jitter so every guest (4 workers each)
 // that failed in the same server blip doesn't retry in lockstep.
@@ -584,6 +591,7 @@ async function uploadChunkWithRetry(blob, trackType, index, ext, epoch, meta = {
   const budget = Math.max(CHUNK_RETRY_BUDGET_MS, _uploadTimeoutForSize(blob.size) * 2);
   const deadline = Date.now() + budget;
   let attempt = 0;
+  let permanentFailures = 0;
   while (true) {
     if (cancelSignal?.aborted) {
       recLog('uploadChunk: %s #%d cancelled by user before attempt %d', trackType, index, attempt + 1);
@@ -621,8 +629,8 @@ async function uploadChunkWithRetry(blob, trackType, index, ext, epoch, meta = {
         recLog('uploadChunk: %s #%d cancelled by user mid-attempt', trackType, index);
         return false;
       }
-      if (err.permanent) {
-        console.error(`Chunk upload rejected for good (${err.message}): ${trackType} #${index} — keeping it for the next recovery pass`);
+      if (err.permanent && ++permanentFailures >= PERMANENT_STATUS_ATTEMPTS) {
+        console.error(`Chunk upload rejected ${permanentFailures}x (${err.message}): ${trackType} #${index} — keeping it for the next recovery pass`);
         uploadStruggling.add(key);
         uploadHasError = true;
         return false;
@@ -639,7 +647,7 @@ async function uploadChunkWithRetry(blob, trackType, index, ext, epoch, meta = {
         return false; // let the queue drain so /finalize fires and the server-side gap check flags it
       }
       await new Promise(res => {
-        const timer = setTimeout(res, _retryDelayMs(attempt));
+        const timer = setTimeout(res, err.permanent ? _permanentStatusDelayMs() : _retryDelayMs(attempt));
         if (cancelSignal) cancelSignal.addEventListener('abort', () => { clearTimeout(timer); res(); }, { once: true });
       });
     }
@@ -672,12 +680,12 @@ async function _sendFinalizeWithRetry(trackType, body) {
       });
       recLog('finalizeTrack: /finalize %s responded %d', trackType, r.status);
       if (r.ok) return true;
-      const httpErr = new Error(`HTTP ${r.status}`);
-      httpErr.permanent = PERMANENT_UPLOAD_STATUSES.has(r.status);
-      throw httpErr;
+      throw new Error(`HTTP ${r.status}`);
     } catch (e) {
       console.warn(`Finalize failing for ${trackType}, attempt ${attempt}:`, e);
-      if (e.permanent || Date.now() >= deadline) {
+      // Full budget even for a 403/404: by now every chunk is gone from
+      // IndexedDB, so a lost finalize loses the track's start time too.
+      if (Date.now() >= deadline) {
         console.error(`Finalize permanently failed after ${Math.round(FINALIZE_RETRY_BUDGET_MS / 1000)}s of retries: ${trackType}`);
         uploadHasError = true;
         return false;

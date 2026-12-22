@@ -57,30 +57,43 @@ describe('_throttleForUpload', () => {
   });
 });
 
-describe('permanent upload errors', () => {
-  it.each([403, 404, 413])('gives up on HTTP %i after one attempt', async (status) => {
+describe('403 / 404 / 413 handling', () => {
+  it.each([403, 404, 413])('gives up on a persistent HTTP %i after 4 attempts, not after 10 minutes', async (status) => {
     let attempts = 0;
     stubXhrUpload(() => { attempts++; return { ok: false, status }; });
-    const ok = await uploadChunkWithRetry(makeBlob(), 'audio', 0, 'webm', 'e1', {}, 's', 'id', 'P');
-    expect(ok).toBe(false);
-    expect(attempts).toBe(1);
+    const p = uploadChunkWithRetry(makeBlob(), 'audio', 0, 'webm', 'e1', {}, 's', 'id', 'P');
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(await p).toBe(false);
+    expect(attempts).toBe(4);
     expect(uploadHasError).toBe(true);
   });
 
-  it('still retries a transient 500', async () => {
+  it.each([403, 404])('rides out a short HTTP %i blip (proxy restart, "Re-open uploads")', async (status) => {
     let attempts = 0;
-    stubXhrUpload(() => { attempts++; return attempts < 3 ? { ok: false, status: 500 } : { ok: true, status: 200 }; });
+    stubXhrUpload(() => { attempts++; return attempts < 3 ? { ok: false, status } : { ok: true, status: 200 }; });
     const p = uploadChunkWithRetry(makeBlob(), 'audio', 0, 'webm', 'e1', {}, 's', 'id', 'P');
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(await p).toBe(true);
     expect(attempts).toBe(3);
   });
 
-  it('does not keep retrying finalize on a 403', async () => {
-    const fetchMock = vi.fn(async () => ({ ok: false, status: 403 }));
+  it('a transient 500 does not count toward the 403/404/413 limit', async () => {
+    let attempts = 0;
+    const seq = [500, 403, 500, 403, 500, 403, 200];
+    stubXhrUpload(() => { const st = seq[attempts++]; return { ok: st === 200, status: st }; });
+    const p = uploadChunkWithRetry(makeBlob(), 'audio', 0, 'webm', 'e1', {}, 's', 'id', 'P');
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(await p).toBe(true);
+  });
+
+  it('finalize keeps its full retry budget on a 403 (the chunks are already deleted)', async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async () => (++calls < 4 ? { ok: false, status: 403 } : { ok: true, status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
-    expect(await _sendFinalizeWithRetry('audio', {})).toBe(false);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const p = _sendFinalizeWithRetry('audio', {});
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(await p).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
     vi.unstubAllGlobals();
   });
 });

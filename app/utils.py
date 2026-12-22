@@ -39,8 +39,10 @@ async def run_subprocess(cmd: list[str], timeout_s: float, label: str = "") -> t
 #
 # Waiters are served by priority, then arrival: guests are waiting on their
 # track transcodes (the post-upload "processing" meter), while a grid export is
-# a host's optional extra — a long export used to hold the only slot for
-# hours and keep every guest on "processing" behind it.
+# a host's optional extra. This only reorders the queue: an export that is
+# already running still holds its slot until it finishes (up to
+# ffmpeg_timeout_s), and guests' transcodes wait behind it — raise
+# max_concurrent_video_encodes if that matters on your hardware.
 PRIORITY_TRANSCODE = 0
 PRIORITY_EXPORT = 1
 

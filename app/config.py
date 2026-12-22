@@ -156,12 +156,19 @@ class Settings(BaseSettings):
         extra = "ignore"
 
 
+# Values shipped in the code, .env.example and compose.yml.
+_PLACEHOLDER_SECRETS = {"change-this", "change-me", "changeme", "secret"}
+
+
 def insecure_defaults(s: "Settings") -> list[str]:
     """Human-readable warnings for settings still at their well-known
     development defaults (or unset where that leaves the app open)."""
     out = []
-    if s.secret_key == "change-this":
-        out.append("SECRET_KEY is the default 'change-this' — set a random value "
+    if s.secret_key in _PLACEHOLDER_SECRETS or s.secret_key.startswith("change-me"):
+        out.append(f"SECRET_KEY is the example value {s.secret_key!r} — set a random value "
+                   "(openssl rand -base64 32); host login cookies are signed with it")
+    elif len(s.secret_key) < 16:
+        out.append("SECRET_KEY is shorter than 16 characters — use a long random value "
                    "(openssl rand -base64 32); host login cookies are signed with it")
     if s.livekit_api_key == "devkey" or s.livekit_api_secret == "devsecret":
         out.append("LIVEKIT_API_KEY/LIVEKIT_API_SECRET are the default devkey/devsecret — anyone who "

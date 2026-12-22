@@ -236,18 +236,34 @@ async def purge_expired() -> list[str]:
     if settings.retention_days <= 0:
         return []
     cutoff = datetime.now() - timedelta(days=settings.retention_days)
-    # Now also run periodically (see app/maintenance.py), so never pull a
-    # session out from under a live recording or a running assembly.
-    from app.routers.upload import session_has_assembly_task
-    expired = [
-        sid for sid, s in list(_sessions.items())
-        if s.created_at < cutoff and not s.recording
-        and not session_has_assembly_task(Path(settings.recordings_dir) / s.dir_name)
-    ]
-    for sid in expired:
+    # Now also run periodically (see app/maintenance.py), so judge age from the
+    # session's last known activity (not just creation) and never pull one out
+    # from under a live recording, a guest still inside the post-end upload
+    # window, or outstanding chunks/assembly.
+    from app.routers.upload import session_in_use
+
+    def last_activity(s: "Session") -> datetime:
+        times = [s.created_at]
+        for iso in (s.ended_at, s.uploads_reopened_at):
+            try:
+                if iso:
+                    times.append(datetime.fromisoformat(iso))
+            except ValueError:
+                pass
+        return max(t.replace(tzinfo=None) for t in times)
+
+    deleted = []
+    for sid, s in list(_sessions.items()):
+        if last_activity(s) >= cutoff or session_in_use(s):
+            continue
+        # Re-check right before deleting: earlier deletions awaited.
+        current = _sessions.get(sid)
+        if current is None or session_in_use(current):
+            continue
         logger.info("Purging expired session %s", sid)
         await delete_session(sid)
-    return expired
+        deleted.append(sid)
+    return deleted
 
 
 async def purge_expired_r2() -> list[str]:

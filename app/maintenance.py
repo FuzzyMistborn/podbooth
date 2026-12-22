@@ -24,6 +24,7 @@ async def sweep_orphans() -> int:
             queued += await recover_orphaned_chunks(session)
         except Exception:
             logger.exception("maintenance: orphan recovery failed for session %s", session.id)
+        await asyncio.sleep(0)  # the directory scans are synchronous — let requests in between sessions
     return queued
 
 

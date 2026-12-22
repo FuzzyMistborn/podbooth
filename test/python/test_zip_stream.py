@@ -68,3 +68,39 @@ def test_endpoint_streams_without_a_content_length(tmp_path, session, recordings
     assert "content-length" not in r.headers
     assert r.headers["content-disposition"].startswith("attachment; filename*=UTF-8''")
     assert zipfile.ZipFile(io.BytesIO(r.content)).read("Alice/Alice_1.wav") == b"RIFFdata"
+
+
+@pytest.mark.asyncio
+async def test_cancelling_while_the_consumer_waits_on_an_empty_queue_frees_its_thread(tmp_path, monkeypatch):
+    """The producer is slow (slow disk/NAS), the queue is empty, the client goes
+    away: the executor thread blocked in q.get() must not be stranded."""
+    import asyncio
+    import threading
+    release = threading.Event()
+
+    def slow_zip(sink, entries):
+        release.wait(5)          # produces nothing for a while
+
+    monkeypatch.setattr(dashboard, "_zip_into", slow_zip)
+    baseline = {t.ident for t in threading.enumerate()}
+
+    async def consume():
+        async for _ in dashboard._stream_zip([(tmp_path / "x", "x")]):
+            pass
+
+    task = asyncio.create_task(consume())
+    await asyncio.sleep(0.3)             # consumer is parked in get_block
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    release.set()
+
+    for _ in range(40):                  # executor + producer threads wind down
+        await asyncio.sleep(0.1)
+        extra = [t for t in threading.enumerate() if t.ident not in baseline and t.name != "asyncio_0"
+                 and not t.name.startswith("ThreadPoolExecutor")]
+        if not extra:
+            break
+    assert not extra, extra
+    # …and the default executor still has room to work.
+    assert await asyncio.wait_for(asyncio.to_thread(lambda: 1), 2) == 1

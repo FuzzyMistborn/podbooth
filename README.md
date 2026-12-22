@@ -160,7 +160,7 @@ The app runs on port `8000`. Put Caddy or nginx in front for TLS — browsers re
 | `RECORDINGS_DIR` | No | Path inside the container for recordings. Default: `/recordings` |
 | `TZ` | No | Timezone for session timestamps and recording folder dates (e.g. `America/New_York`). Defaults to `UTC` |
 | `HOST_PASSWORD` | No | Password for the host UI. Leave blank to disable authentication |
-| `RETENTION_DAYS` | No | Delete sessions older than this many days on startup. Default: `0` (disabled) |
+| `RETENTION_DAYS` | No | Delete sessions this many days after their last activity (created/ended), at startup and then hourly. Sessions that are recording, inside the 2-hour post-end upload window, or still uploading/assembling are skipped. Default: `0` (disabled) |
 | `LOG_LEVEL` | No | Python logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR`. Default: `INFO` |
 | `API_KEY` | No | Enables the machine-to-machine session API (see [API](#api) below). Leave blank to disable it entirely |
 
@@ -497,7 +497,7 @@ The **transcript** (when `WHISPERX_API_URL` is set) is generated automatically w
 - **Nerd stats panel**: A collapsible panel exposes live WebRTC statistics (inbound/outbound bitrate, packet loss, jitter, round-trip time) polled from `RTCPeerConnection.getStats()` every second.
 - **Host moderation**: Force-mute and kick are issued via the LiveKit server API. Force-unmute is sent as a `force_unmute` data-channel message so the guest's browser re-enables its mic track client-side.
 - **Grid export**: ffmpeg `xstack` filter composites one video per participant into a 1920×1080 grid. Progress is tracked via ffmpeg's `-progress` file and polled by the dashboard in real time. If a participant has multiple takes, they are stream-copied (no re-encode) into a single temp file before compositing.
-- **Persistence**: Sessions survive container restarts via `.sessions.json`. Optional `RETENTION_DAYS` purges old sessions and their recordings on startup.
+- **Persistence**: Sessions survive container restarts via `.sessions.json`. Optional `RETENTION_DAYS` purges old sessions and their recordings at startup and then hourly (never one that is recording or still uploading/assembling).
 - **Transcription**: When `WHISPERX_API_URL` is set, ending a session automatically triggers transcription. The server waits for all chunk assembly to complete (up to 10 minutes), then POSTs each participant's audio to the WhisperX API separately (`response_format=verbose_json`, `diarize=false`, `align=true`). If a participant has multiple takes, they are concatenated with ffmpeg before sending. The per-track segment lists are merged chronologically by start timestamp and formatted as an interleaved transcript with speaker labels (`[Alice]\n[0:00:05] Hello...`). The result is saved as `transcript.txt` and surfaced on the dashboard with inline preview and download.
 
 ---

@@ -276,11 +276,15 @@ def download_object_to_path(key: str, dest, on_progress=None) -> int:
             on_progress(min(1.0, done / total))
 
     try:
-        s3.download_file(
-            _bucket(), key, str(tmp), Callback=_progress,
-            Config=TransferConfig(multipart_threshold=32 * 1024 * 1024, multipart_chunksize=16 * 1024 * 1024,
-                                  max_concurrency=4),
-        )
+        # download_fileobj into our own file: download_file stages in
+        # "<dest>.part.<random>", which nothing could recognise as ours after
+        # a kill — multi-GB orphans, one per interrupted attempt.
+        with open(tmp, "wb") as fh:
+            s3.download_fileobj(
+                _bucket(), key, fh, Callback=_progress,
+                Config=TransferConfig(multipart_threshold=32 * 1024 * 1024, multipart_chunksize=16 * 1024 * 1024,
+                                      max_concurrency=4),
+            )
         written = tmp.stat().st_size
         if total and written != total:
             raise IOError(f"download of {key} is {written} bytes, bucket says {total}")

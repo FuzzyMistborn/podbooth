@@ -772,7 +772,12 @@ async def _stream_zip(entries: list[tuple[Path, str]]):
     """Yield a zip of `entries` [(path, arcname)] as it's built. The old
     version built the whole archive in a temp file first: it duplicated
     multi-GB of recordings on the container's own disk, and the browser got
-    nothing until it finished (long enough to trip a proxy timeout)."""
+    nothing until it finished (long enough to trip a proxy timeout).
+
+    The producer runs on its own thread (not the shared default executor — it
+    is held for the whole, client-paced transfer), and the consumer polls with
+    a timeout and is woken by a sentinel on shutdown, so an abandoned download
+    can never leave an executor thread blocked in q.get() forever."""
     q: queue.Queue = queue.Queue(maxsize=8)
     stop = threading.Event()
     failure: list[BaseException] = []
@@ -790,10 +795,19 @@ async def _stream_zip(entries: list[tuple[Path, str]]):
                 except queue.Full:
                     continue
 
-    producer = asyncio.create_task(asyncio.to_thread(produce))
+    def get_block():
+        while True:
+            try:
+                return q.get(timeout=1)
+            except queue.Empty:
+                if stop.is_set():
+                    return None
+
+    producer = threading.Thread(target=produce, name="pb-zip", daemon=True)
+    producer.start()
     try:
         while True:
-            block = await asyncio.to_thread(q.get)
+            block = await asyncio.to_thread(get_block)
             if block is None:
                 break
             yield block
@@ -803,7 +817,11 @@ async def _stream_zip(entries: list[tuple[Path, str]]):
             raise failure[0]
     finally:
         stop.set()
-        await producer
+        # Wake a consumer thread that is blocked on an empty queue right now.
+        try:
+            q.put_nowait(None)
+        except queue.Full:
+            pass
 
 
 @router.get("/download-zip/{session_id}")
