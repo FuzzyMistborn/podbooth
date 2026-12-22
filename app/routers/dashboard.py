@@ -1,22 +1,26 @@
 import asyncio
+import io
 import json
 import math
 import os
 import re
+import queue
 import tempfile
+import shutil
+import threading
 import time
+import urllib.parse
 import zipfile
 from pathlib import Path
 
 import logging
 
 from fastapi import APIRouter, Depends, Request, HTTPException
-from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
-from starlette.background import BackgroundTask
 
 from app.models import list_sessions, get_session
-from app.utils import _safe_name, _parse_take, _take_sort_key, run_subprocess, niced, video_encode_slot, x264_args, normalize_start_ms
+from app.utils import _safe_name, _parse_take, _take_sort_key, run_subprocess, niced, video_encode_slot, PRIORITY_EXPORT, x264_args, normalize_start_ms
 
 logger = logging.getLogger(__name__)
 from app.config import settings, ASSET_VERSION, APP_VERSION
@@ -332,7 +336,7 @@ async def _run_grid_export(session_id: str, video_groups: list[list[Path]], outp
         # max_concurrent_video_encodes) — a grid export on top of several
         # transcodes is exactly the pile-up that slowed the container to a
         # crawl. Progress (and its start time) only begins once it's running.
-        async with video_encode_slot():
+        async with video_encode_slot(PRIORITY_EXPORT):
             _export_progress[session_id] = {
                 "start": time.time(),
                 "total": total_duration,
@@ -730,6 +734,78 @@ async def download_file(file_path: str, _: None = Depends(require_host)):
     return FileResponse(full_path, filename=full_path.name)
 
 
+class _QueueWriter(io.RawIOBase):
+    """File-like sink handing every written block to a bounded queue, so a
+    zip can be produced in a worker thread while the response consumes it
+    (backpressure: write() blocks once the consumer falls behind)."""
+
+    def __init__(self, q: "queue.Queue", stop: threading.Event):
+        self._q, self._stop = q, stop
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, b) -> int:
+        data = bytes(b)
+        while not self._stop.is_set():
+            try:
+                self._q.put(data, timeout=0.5)
+                return len(data)
+            except queue.Full:
+                continue
+        raise BrokenPipeError("zip download abandoned")
+
+
+def _zip_into(sink: _QueueWriter, entries: list[tuple[Path, str]]) -> None:
+    # Unseekable sink: zipfile switches to data descriptors, so nothing needs
+    # to seek back to patch headers. ZIP_STORED because the media is already
+    # compressed; force_zip64 because a file's size isn't known up front.
+    with zipfile.ZipFile(sink, "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
+        for path, arcname in entries:
+            info = zipfile.ZipInfo.from_file(path, arcname)
+            info.compress_type = zipfile.ZIP_STORED
+            with open(path, "rb") as src, zf.open(info, "w", force_zip64=True) as dest:
+                shutil.copyfileobj(src, dest, 4 * 1024 * 1024)
+
+
+async def _stream_zip(entries: list[tuple[Path, str]]):
+    """Yield a zip of `entries` [(path, arcname)] as it's built. The old
+    version built the whole archive in a temp file first: it duplicated
+    multi-GB of recordings on the container's own disk, and the browser got
+    nothing until it finished (long enough to trip a proxy timeout)."""
+    q: queue.Queue = queue.Queue(maxsize=8)
+    stop = threading.Event()
+    failure: list[BaseException] = []
+
+    def produce():
+        try:
+            _zip_into(_QueueWriter(q, stop), entries)
+        except BaseException as e:  # noqa: BLE001 — surfaced to the consumer below
+            failure.append(e)
+        finally:
+            while not stop.is_set():
+                try:
+                    q.put(None, timeout=0.5)
+                    break
+                except queue.Full:
+                    continue
+
+    producer = asyncio.create_task(asyncio.to_thread(produce))
+    try:
+        while True:
+            block = await asyncio.to_thread(q.get)
+            if block is None:
+                break
+            yield block
+        if failure and not isinstance(failure[0], BrokenPipeError):
+            # Aborting the stream (rather than ending it cleanly) is how the
+            # client learns the archive is incomplete.
+            raise failure[0]
+    finally:
+        stop.set()
+        await producer
+
+
 @router.get("/download-zip/{session_id}")
 async def download_session_zip(session_id: str, _: None = Depends(require_host)):
     session = get_session(session_id)
@@ -740,30 +816,16 @@ async def download_session_zip(session_id: str, _: None = Depends(require_host))
     if not files:
         raise HTTPException(status_code=404, detail="No recordings available yet")
 
-    fd, tmp_path = tempfile.mkstemp(suffix=".zip")
-    os.close(fd)
-
-    def _write():
-        base = Path(settings.recordings_dir)
-        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
-            for f in files:
-                # Markers have no participant subdirectory — put them at the zip root
-                arc_name = f["filename"] if f["type"] == "marker" else f"{f['participant']}/{f['filename']}"
-                zf.write(str(base / f["path"]), arc_name)
-
-    try:
-        await asyncio.to_thread(_write)
-    except Exception:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise HTTPException(status_code=500, detail="Failed to create archive")
-
+    base = Path(settings.recordings_dir)
+    entries = [
+        (base / f["path"],
+         # Markers have no participant subdirectory — put them at the zip root
+         f["filename"] if f["type"] == "marker" else f"{f['participant']}/{f['filename']}")
+        for f in files
+    ]
     filename = f"{_safe_name(session.title)}.zip"
-    return FileResponse(
-        tmp_path,
+    return StreamingResponse(
+        _stream_zip(entries),
         media_type="application/zip",
-        filename=filename,
-        background=BackgroundTask(os.unlink, tmp_path),
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(filename)}"},
     )

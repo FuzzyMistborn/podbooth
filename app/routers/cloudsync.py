@@ -305,12 +305,14 @@ class S3Backend(CloudBackend):
         prefix = f"{self._upload_path}/{folder_path}/" if self._upload_path else f"{folder_path}/"
 
         def _do_delete() -> str:
+            from app.s3 import client_config
             s3 = boto3.client(
                 "s3",
                 endpoint_url=self._endpoint_url,
                 aws_access_key_id=self._access_key_id,
                 aws_secret_access_key=self._access_key_secret,
                 region_name=self._region,
+                config=client_config(),
             )
             try:
                 paginator = s3.get_paginator("list_objects_v2")
@@ -337,7 +339,7 @@ class S3Backend(CloudBackend):
     async def upload(self, items: list[UploadItem]) -> tuple[int, str]:
         try:
             import boto3
-            from botocore.config import Config as BotoConfig
+            from app.s3 import client_config
             from botocore.exceptions import BotoCoreError, ClientError
         except ImportError:
             return 0, f"{self._name}: boto3 is required for S3-compatible uploads (pip install boto3)"
@@ -353,7 +355,7 @@ class S3Backend(CloudBackend):
                 aws_access_key_id=self._access_key_id,
                 aws_secret_access_key=self._access_key_secret,
                 region_name=self._region,
-                config=BotoConfig(max_pool_connections=50),
+                config=client_config(),
             )
             to_upload = [i for i in items if i.local_path.is_file()]
             errors: list[str] = []

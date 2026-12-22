@@ -156,6 +156,22 @@ class Settings(BaseSettings):
         extra = "ignore"
 
 
+def insecure_defaults(s: "Settings") -> list[str]:
+    """Human-readable warnings for settings still at their well-known
+    development defaults (or unset where that leaves the app open)."""
+    out = []
+    if s.secret_key == "change-this":
+        out.append("SECRET_KEY is the default 'change-this' — set a random value "
+                   "(openssl rand -base64 32); host login cookies are signed with it")
+    if s.livekit_api_key == "devkey" or s.livekit_api_secret == "devsecret":
+        out.append("LIVEKIT_API_KEY/LIVEKIT_API_SECRET are the default devkey/devsecret — anyone who "
+                   "can reach LiveKit can mint room tokens; set real keys here and in livekit.yaml")
+    if not s.host_password:
+        out.append("HOST_PASSWORD is not set — the host dashboard and session controls are open to anyone "
+                   "who can reach this server")
+    return out
+
+
 @lru_cache
 def get_settings() -> Settings:
     return Settings()

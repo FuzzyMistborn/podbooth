@@ -502,27 +502,38 @@ function _xhrSend(method, url, body, cancelSignal) {
 // keep the average rate at or under the configured cap. Throttling happens
 // between chunks (the natural granularity here — see upload.js header comment)
 // rather than mid-transfer, so no change is needed to how a chunk is sent.
-let _uploadTokens = 0;
-let _uploadTokensAt = Date.now();
+// Each caller reserves the next free slice of "upload time" (bytes / cap) and
+// sleeps until its slice starts. The earlier version had every concurrent
+// worker compute its wait from the same token balance and then zero it, so
+// with UPLOAD_CONCURRENCY workers all of them woke together and sent at once —
+// the effective cap was UPLOAD_CONCURRENCY times the configured one.
+let _uploadNextFreeAt = 0;
 
 async function _throttleForUpload(bytes, cancelSignal = null) {
   const cap = _uploadSpeedCap();
   if (!cap) return;
   const now = Date.now();
-  _uploadTokens += ((now - _uploadTokensAt) / 1000) * cap;
-  _uploadTokensAt = now;
-  _uploadTokens = Math.min(_uploadTokens, cap); // don't let idle time bank unbounded burst
-  if (_uploadTokens < bytes) {
-    const waitMs = ((bytes - _uploadTokens) / cap) * 1000;
-    await new Promise(resolve => {
-      const timer = setTimeout(resolve, waitMs);
-      if (cancelSignal) cancelSignal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
-    });
-    _uploadTokens = 0;
-    _uploadTokensAt = Date.now();
-  } else {
-    _uploadTokens -= bytes;
-  }
+  const startAt = Math.max(now, _uploadNextFreeAt);
+  _uploadNextFreeAt = startAt + (bytes / cap) * 1000;
+  const waitMs = startAt - now;
+  if (waitMs <= 0) return;
+  await new Promise(resolve => {
+    const timer = setTimeout(resolve, waitMs);
+    if (cancelSignal) cancelSignal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+}
+
+// Statuses that retrying can't fix: the session is gone/ended, the caller
+// isn't who it says it is, or the participant's storage cap is full. Retrying
+// these burned the whole 10-minute budget per chunk (and the pool stops
+// starting new chunks while one is stuck), for nothing — the chunk stays in
+// IndexedDB for the next recovery pass either way.
+const PERMANENT_UPLOAD_STATUSES = new Set([403, 404, 413]);
+
+// Linear backoff capped at 15s, ±50% jitter so every guest (4 workers each)
+// that failed in the same server blip doesn't retry in lockstep.
+function _retryDelayMs(attempt) {
+  return Math.min(1000 * attempt, 15000) * (0.5 + Math.random());
 }
 
 // How many chunks of one track upload at once. A single TCP flow is the
@@ -602,10 +613,18 @@ async function uploadChunkWithRetry(blob, trackType, index, ext, epoch, meta = {
         if (uploadStruggling.size === 0) uploadHasError = false;
         return true;
       }
-      throw new Error(`HTTP ${status}`);
+      const httpErr = new Error(`HTTP ${status}`);
+      httpErr.permanent = PERMANENT_UPLOAD_STATUSES.has(status);
+      throw httpErr;
     } catch (err) {
       if (cancelSignal?.aborted) {
         recLog('uploadChunk: %s #%d cancelled by user mid-attempt', trackType, index);
+        return false;
+      }
+      if (err.permanent) {
+        console.error(`Chunk upload rejected for good (${err.message}): ${trackType} #${index} — keeping it for the next recovery pass`);
+        uploadStruggling.add(key);
+        uploadHasError = true;
         return false;
       }
       // Surface the struggle after a few quick failures, but never stop trying
@@ -620,7 +639,7 @@ async function uploadChunkWithRetry(blob, trackType, index, ext, epoch, meta = {
         return false; // let the queue drain so /finalize fires and the server-side gap check flags it
       }
       await new Promise(res => {
-        const timer = setTimeout(res, Math.min(1000 * attempt, 15000));
+        const timer = setTimeout(res, _retryDelayMs(attempt));
         if (cancelSignal) cancelSignal.addEventListener('abort', () => { clearTimeout(timer); res(); }, { once: true });
       });
     }
@@ -653,15 +672,17 @@ async function _sendFinalizeWithRetry(trackType, body) {
       });
       recLog('finalizeTrack: /finalize %s responded %d', trackType, r.status);
       if (r.ok) return true;
-      throw new Error(`HTTP ${r.status}`);
+      const httpErr = new Error(`HTTP ${r.status}`);
+      httpErr.permanent = PERMANENT_UPLOAD_STATUSES.has(r.status);
+      throw httpErr;
     } catch (e) {
       console.warn(`Finalize failing for ${trackType}, attempt ${attempt}:`, e);
-      if (Date.now() >= deadline) {
+      if (e.permanent || Date.now() >= deadline) {
         console.error(`Finalize permanently failed after ${Math.round(FINALIZE_RETRY_BUDGET_MS / 1000)}s of retries: ${trackType}`);
         uploadHasError = true;
         return false;
       }
-      await new Promise(res => setTimeout(res, Math.min(1000 * attempt, 15000)));
+      await new Promise(res => setTimeout(res, _retryDelayMs(attempt)));
     } finally {
       clearTimeout(timeout);
     }
@@ -775,7 +796,7 @@ async function _putPartWithRetry(cloud, partNumber, piece, signal, uploadIsProve
       console.warn(`Cloud part ${partNumber} failing, attempt ${attempt}:`, e);
       if (Date.now() >= deadline) return false;
       await new Promise(res => {
-        const timer = setTimeout(res, Math.min(1000 * attempt, 15000));
+        const timer = setTimeout(res, _retryDelayMs(attempt));
         signal.addEventListener('abort', () => { clearTimeout(timer); res(); }, { once: true });
       });
     }
@@ -796,7 +817,7 @@ async function _completeCloudUploadWithRetry(body, signal) {
     } catch (e) {
       console.warn(`Cloud complete failing for ${body.track_type}, attempt ${attempt}:`, e);
       if ((e.status >= 400 && e.status < 500) || Date.now() >= deadline) return 'failed';
-      await new Promise(res => setTimeout(res, Math.min(1000 * attempt, 15000)));
+      await new Promise(res => setTimeout(res, _retryDelayMs(attempt)));
     }
   }
 }

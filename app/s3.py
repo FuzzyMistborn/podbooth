@@ -91,21 +91,37 @@ def upload_prefix() -> str:
     return ""
 
 
+def client_config(**overrides):
+    """botocore Config shared by every client this app builds. Without
+    explicit timeouts a stalled bucket connection hung a worker thread for
+    botocore's defaults (60s per attempt, legacy retry mode); adaptive mode
+    also backs off when the bucket starts throttling. Imported lazily so
+    importing this module doesn't require botocore."""
+    from botocore.config import Config
+    opts = dict(
+        # Shared by concurrent uploads/transfers; default pool is 10.
+        max_pool_connections=50,
+        connect_timeout=10,
+        read_timeout=60,
+        retries={"max_attempts": 5, "mode": "adaptive"},
+    )
+    opts.update(overrides)
+    return Config(**opts)
+
+
 def get_client():
     """Return cached boto3 S3 client. Raises RuntimeError if not configured."""
     global _client
     if _client is None:
         _, region, endpoint_url, access_key_id, secret_access_key, _ = _active_backend()
         import boto3
-        from botocore.config import Config
         _client = boto3.client(
             "s3",
             endpoint_url=endpoint_url,
             aws_access_key_id=access_key_id,
             aws_secret_access_key=secret_access_key,
             region_name=region,
-            # Shared by concurrent uploads/transfers; default pool is 10.
-            config=Config(max_pool_connections=50),
+            config=client_config(),
         )
     return _client
 
@@ -235,25 +251,43 @@ def abort_multipart_upload(key: str, upload_id: str) -> None:
 
 
 def download_object_to_path(key: str, dest, on_progress=None) -> int:
-    """Stream an object down to a local path, returning bytes written.
-    on_progress(fraction) is called as it goes (from this worker thread)."""
+    """Download an object to a local path, returning bytes written.
+    on_progress(fraction) is called as it goes (from a worker thread).
+
+    Uses boto3's transfer manager (parallel ranged GETs, per-range retries)
+    rather than one long streaming GET — a single connection dropping an
+    hour into a multi-GB pull used to fail the whole download. It lands in
+    "<dest>.part" and is renamed only once the size matches the bucket's, so
+    a truncated download can never be mistaken for the track."""
+    import os
     from pathlib import Path as _Path
+    from boto3.s3.transfer import TransferConfig
     _validate_key(key)
     dest = _Path(dest)
+    tmp = dest.with_name(dest.name + ".part")
     s3 = get_client()
-    obj = s3.get_object(Bucket=_bucket(), Key=key)
-    total = obj.get("ContentLength") or 0
-    body = obj["Body"]
-    written = 0
-    with open(dest, "wb") as f:
-        while True:
-            piece = body.read(8 * 1024 * 1024)
-            if not piece:
-                break
-            f.write(piece)
-            written += len(piece)
-            if on_progress and total:
-                on_progress(written / total)
+    total = s3.head_object(Bucket=_bucket(), Key=key).get("ContentLength") or 0
+    done = 0
+
+    def _progress(n: int) -> None:
+        nonlocal done
+        done += n  # may be called from several transfer threads; progress is approximate
+        if on_progress and total:
+            on_progress(min(1.0, done / total))
+
+    try:
+        s3.download_file(
+            _bucket(), key, str(tmp), Callback=_progress,
+            Config=TransferConfig(multipart_threshold=32 * 1024 * 1024, multipart_chunksize=16 * 1024 * 1024,
+                                  max_concurrency=4),
+        )
+        written = tmp.stat().st_size
+        if total and written != total:
+            raise IOError(f"download of {key} is {written} bytes, bucket says {total}")
+        os.replace(tmp, dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return written
 
 
