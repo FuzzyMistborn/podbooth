@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.parse
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 import logging
@@ -117,20 +118,32 @@ async def _make_gap_clip(ref: Path, seconds: float) -> Path:
     return Path(out_path)
 
 
-def _take_start_times(group: list[Path]) -> list[float | None]:
-    """Wall-clock start (ms, client clock) of each take file, from the session's
-    recording_metadata.json. None where unknown."""
+def _take_start_times(group: list[Path]) -> list[tuple[float | None, float | None]]:
+    """(client clock, server clock) start in ms of each take file, from the
+    session's recording_metadata.json. None where unknown."""
     meta = group[0].parent.parent / "recording_metadata.json"
     try:
         runs = json.loads(meta.read_text()).get("runs", [])
     except Exception:
-        return [None] * len(group)
+        return [(None, None)] * len(group)
     by_file = {}
     for r in runs:
         fn = r.get("tracks", {}).get("video")
-        if fn and r.get("start_ms"):
-            by_file[(r.get("participant"), fn)] = normalize_start_ms(r["start_ms"])
-    return [by_file.get((p.parent.name, p.name)) for p in group]
+        if fn:
+            client = normalize_start_ms(r["start_ms"]) if r.get("start_ms") else None
+            by_file[(r.get("participant"), fn)] = (client, r.get("starts", {}).get("video"))
+    return [by_file.get((p.parent.name, p.name), (None, None)) for p in group]
+
+
+def _participant_leads(video_groups: list[list[Path]]) -> list[float]:
+    """Seconds each participant's first take started after the earliest one.
+
+    Only server-clock starts are comparable between machines. If anyone lacks
+    one (older recordings), everyone starts together."""
+    starts = [_take_start_times(group)[0][1] for group in video_groups]
+    if any(s is None for s in starts):
+        return [0.0] * len(video_groups)
+    return [(s - min(starts)) / 1000.0 for s in starts]
 
 
 async def _concat_takes(paths: list[Path], gaps_s: list[float] | None = None) -> Path:
@@ -179,11 +192,14 @@ async def _take_gaps(group: list[Path]) -> list[float]:
     starts = _take_start_times(group)
     gaps = []
     for i in range(len(group) - 1):
-        if starts[i] is None or starts[i + 1] is None:
+        (client_a, server_a), (client_b, server_b) = starts[i], starts[i + 1]
+        # Never subtract across clocks: server for both, else client for both.
+        a, b = (server_a, server_b) if server_a and server_b else (client_a, client_b)
+        if a is None or b is None:
             gaps.append(0.0)
             continue
         dur = await _probe_duration(group[i])
-        gaps.append(max(0.0, (starts[i + 1] - starts[i]) / 1000.0 - dur))
+        gaps.append(max(0.0, (b - a) / 1000.0 - dur))
     return gaps
 
 
@@ -192,6 +208,7 @@ def _build_export_cmd(
     output_path: Path,
     speakers: list[str] | None = None,
     durations: list[float] | None = None,
+    leads: list[float] | None = None,
 ) -> list[str]:
     n = len(video_paths)
     if speakers is None:
@@ -200,7 +217,8 @@ def _build_export_cmd(
     # up to it instead of the output being cut short with -shortest, which
     # would otherwise truncate every speaker's track (mixed audio, individual
     # audio, and the video grid) to whoever left first.
-    max_duration = max(durations) if durations else 0.0
+    leads = leads or [0.0] * n
+    max_duration = max((d + l for d, l in zip(durations, leads)), default=0.0) if durations else 0.0
     cmd = ["ffmpeg", "-y"]
     for vp in video_paths:
         cmd += ["-i", str(vp)]
@@ -236,9 +254,13 @@ def _build_export_cmd(
     # speaker who left early doesn't end the whole grid.
     for i in range(n):
         dur = durations[i] if durations and i < len(durations) else 0.0
-        pad_clause = ""
-        if dur > 0 and max_duration > dur:
-            pad_clause = f",tpad=stop_mode=clone:stop_duration={max_duration - dur:.3f}"
+        # Black until this speaker started, frozen last frame after they left.
+        tpad = []
+        if leads[i] > 0:
+            tpad.append(f"start_duration={leads[i]:.3f}")
+        if dur > 0 and max_duration - leads[i] - dur > 0.001:
+            tpad.append(f"stop_mode=clone:stop_duration={max_duration - leads[i] - dur:.3f}")
+        pad_clause = f",tpad={':'.join(tpad)}" if tpad else ""
         fc.append(
             f"[{i}:v]fps=30,setpts=PTS-STARTPTS,scale={cell_w}:{cell_h}:force_original_aspect_ratio=decrease,"
             f"pad={cell_w}:{cell_h}:(ow-iw)/2:(oh-ih)/2:black{pad_clause}[v{i}]"
@@ -263,8 +285,9 @@ def _build_export_cmd(
     for i in range(n):
         # asplit: a filter label can only be consumed once, and each padded
         # track is used both in the mix and as its own output track.
+        delay = f"adelay={leads[i] * 1000:.0f}:all=1," if leads[i] > 0 else ""
         fc.append(
-            f"[{i}:a]aresample=async=1:first_pts=0,apad=whole_dur={max_duration:.3f},asplit=2[a{i}][m{i}]"
+            f"[{i}:a]aresample=async=1:first_pts=0,{delay}apad=whole_dur={max_duration:.3f},asplit=2[a{i}][m{i}]"
         )
 
     # Track 0: mixed audio from all speakers
@@ -326,9 +349,10 @@ async def _run_grid_export(session_id: str, video_groups: list[list[Path]], outp
                 resolved.append(tmp)
 
         durations = [await _probe_duration(p) for p in resolved]
-        total_duration = max(durations) if durations else 0.0
+        leads = _participant_leads(video_groups)
+        total_duration = max((d + l for d, l in zip(durations, leads)), default=0.0)
 
-        cmd = _build_export_cmd(resolved, tmp_output_path, speakers=speaker_names, durations=durations)
+        cmd = _build_export_cmd(resolved, tmp_output_path, speakers=speaker_names, durations=durations, leads=leads)
         # Insert -progress flag right after 'ffmpeg -y'
         cmd = [cmd[0], cmd[1], "-progress", str(progress_file)] + cmd[2:]
 
@@ -521,7 +545,7 @@ async def _collect_audio_groups(session) -> list[tuple[str, list[tuple[Path, flo
     by_participant: dict[str, list[tuple[Path, float, float]]] = {}
     for r in audio_runs:
         t = r["tracks"]["audio"]
-        offset_s = max(0.0, (r["start_ms"] - base_ms) / 1000.0)
+        offset_s = max(0.0, (r["start_ms"] - base_ms) / 1000.0) + t.get("delay_s", 0.0)
         by_participant.setdefault(r["participant"], []).append((t["path"], offset_s, t["duration_s"]))
     groups = []
     for name, takes in by_participant.items():
@@ -824,6 +848,20 @@ async def _stream_zip(entries: list[tuple[Path, str]]):
             pass
 
 
+def _zip_entries(files: list[dict]) -> list[tuple[Path, str]]:
+    """[(path, arcname)] for the session zip. Flat, so the NLE/DAW project
+    files (which use bare filenames) find their media. A name two participants
+    share gets the participant prefixed rather than overwriting on extract."""
+    base = Path(settings.recordings_dir)
+    counts = Counter(f["filename"] for f in files)
+    return [
+        (base / f["path"],
+         f"{f['participant']}_{f['filename']}"
+         if counts[f["filename"]] > 1 and f["participant"] else f["filename"])
+        for f in files
+    ]
+
+
 @router.get("/download-zip/{session_id}")
 async def download_session_zip(session_id: str, _: None = Depends(require_host)):
     session = get_session(session_id)
@@ -834,13 +872,7 @@ async def download_session_zip(session_id: str, _: None = Depends(require_host))
     if not files:
         raise HTTPException(status_code=404, detail="No recordings available yet")
 
-    base = Path(settings.recordings_dir)
-    entries = [
-        (base / f["path"],
-         # Markers have no participant subdirectory — put them at the zip root
-         f["filename"] if f["type"] == "marker" else f"{f['participant']}/{f['filename']}")
-        for f in files
-    ]
+    entries = _zip_entries(files)
     filename = f"{_safe_name(session.title)}.zip"
     return StreamingResponse(
         _stream_zip(entries),

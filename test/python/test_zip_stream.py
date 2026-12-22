@@ -67,7 +67,7 @@ def test_endpoint_streams_without_a_content_length(tmp_path, session, recordings
     assert r.status_code == 200
     assert "content-length" not in r.headers
     assert r.headers["content-disposition"].startswith("attachment; filename*=UTF-8''")
-    assert zipfile.ZipFile(io.BytesIO(r.content)).read("Alice/Alice_1.wav") == b"RIFFdata"
+    assert zipfile.ZipFile(io.BytesIO(r.content)).read("Alice_1.wav") == b"RIFFdata"
 
 
 @pytest.mark.asyncio

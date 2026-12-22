@@ -149,6 +149,7 @@ async function _recoverGroup(chunks) {
   // truncation detection still works, it just can't fire for this recovered
   // take.
   const startTimeMs = chunks.find(c => c.meta && c.meta.start_time_ms != null)?.meta.start_time_ms;
+  const capturedAtMs = chunks.find(c => c.meta && c.meta.captured_at_ms != null)?.meta.captured_at_ms;
   const lastPcmOffset = chunks.reduce((max, c) => {
     const off = c.meta && c.meta.chunk_offset_s;
     return typeof off === 'number' && off > max ? off : max;
@@ -220,6 +221,7 @@ async function _recoverGroup(chunks) {
       track_type: trackType, format: fmt, epoch: epoch || '',
     };
     if (startTimeMs != null) body.start_time_ms = startTimeMs;
+    if (capturedAtMs != null) body.captured_at_ms = capturedAtMs;
     if (expectedDurationS !== undefined) body.expected_duration_s = expectedDurationS;
     if (fmt === 'pcm') { body.sample_rate = 48000; body.channels = 2; }
     try {

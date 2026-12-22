@@ -521,6 +521,12 @@ def _oname(base: str, epoch: str, ext: str, mid: str = "") -> str:
     return f"{base}{mid}.{ext}"
 
 
+# MediaRecorder timestamps frames as they arrive (variable rate), which editors
+# such as Kdenlive flag against a 30 fps project. Duplicate/drop to a constant
+# rate while transcoding. h264 stream copies are left as recorded.
+CFR_ARGS = ["-r", "30"]
+
+
 def _display_slug(name: str) -> str:
     """Sanitize a display name for use in filenames (e.g. 'Alice Smith' → 'Alice_Smith')."""
     slug = re.sub(r'[^A-Za-z0-9]+', '_', name).strip('_')
@@ -541,7 +547,12 @@ async def _assign_take(directory: Path, epoch: str, participant: str) -> tuple[s
         if key in _epoch_take_map:
             return _epoch_take_map[key]
 
+        # A second guest with the same display name has a suffixed directory
+        # (see _resolve_participant_dir); name their files after it so the two
+        # stay distinct once downloaded into one folder.
         slug = _display_slug(participant)
+        if directory.name.startswith(f"{slug}_"):
+            slug = directory.name
         dir_slug = (str(directory), slug)
 
         if dir_slug not in _dir_take_counter:
@@ -566,6 +577,14 @@ def _final_name(track_type: str, slug: str, take: int, ext: str) -> str:
     return f"{slug}_{take}_{track_type}.{ext}"
 
 
+def _read_captured_at(directory: Path, track_type: str, epoch: str) -> float | None:
+    """Server-clock capture start from the track's start sidecar, if it has one."""
+    try:
+        return json.loads((directory / f"{track_type}_{epoch}_start.json").read_text())["captured_at_ms"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def _decode_epoch_ms(epoch: str) -> int | None:
     """Decode a base-36 JS Date.now() epoch string to milliseconds.
 
@@ -583,6 +602,7 @@ async def _save_run_metadata(
     track_type: str,
     filename: str,
     expected_duration_s: float | None = None,
+    captured_at_ms: float | None = None,
 ):
     """Append/update recording start-time metadata in the session directory."""
     session_dir = part_dir.parent
@@ -618,6 +638,8 @@ async def _save_run_metadata(
             runs.append(run)
 
         run["tracks"][track_type] = filename
+        if captured_at_ms is not None:
+            run.setdefault("starts", {})[track_type] = captured_at_ms
         # Client-reported capture duration, used by verify-recordings to catch
         # truncated output (e.g. one dropped/short chunk with no missing index)
         # that ffprobe's absolute empty/very-short heuristic alone can't see.
@@ -694,6 +716,13 @@ async def report_upload_progress(request: Request):
         "seen": time.monotonic(),
     }
     return JSONResponse({"ok": True})
+
+
+@router.get("/time")
+async def server_time():
+    """This server's clock, which clients measure their own against so that
+    tracks from different machines line up (see syncServerClock)."""
+    return JSONResponse({"server_ms": time.time() * 1000}, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/chunks")
@@ -939,17 +968,25 @@ def _parse_finalize(data: dict) -> _Finalize:
     directory = participant_dir(session, participant, identity)
     _touch_upload(directory)
 
-    # Persist start_time_ms so _try_merge_av can align audio to video.
-    start_time_ms = data.get("start_time_ms")
-    if start_time_ms is not None and epoch:
+    # Persist the start times: start_time_ms (the client's performance.now())
+    # lets _try_merge_av align audio to video; captured_at_ms (server clock)
+    # places the track on the export timeline.
+    times = {}
+    for name in ("start_time_ms", "captured_at_ms"):
         try:
-            start_time_ms = float(start_time_ms)
-            sidecar = directory / f"{track_type}_{epoch}_start.json"
-            sidecar.write_text(json.dumps({"start_time_ms": start_time_ms}))
-        except (TypeError, ValueError, OSError):
-            start_time_ms = None
+            times[name] = float(data[name])
+        except (KeyError, TypeError, ValueError):
+            pass
+    if not 1e12 < times.get("captured_at_ms", 0) < 1e14:
+        times.pop("captured_at_ms", None)
+    if times and epoch:
+        try:
+            (directory / f"{track_type}_{epoch}_start.json").write_text(json.dumps(times))
+        except OSError:
+            times = {}
     else:
-        start_time_ms = None
+        times = {}
+    start_time_ms = times.get("start_time_ms")
 
     return _Finalize(session_id, participant, track_type, fmt, epoch, sample_rate, channels,
                      expected_duration_s, start_time_ms, directory)
@@ -1474,6 +1511,10 @@ async def _transcode_source(
             return await _run_ffmpeg(cmd, directory, track_type, on_progress=on_progress, duration_s=duration_s,
                                      output=out)
 
+    # Read up front: _try_merge_av (here or in a sibling track's task) deletes
+    # the sidecar.
+    captured_at_ms = _read_captured_at(directory, track_type, epoch)
+
     if track_type == "audio":
         if nametake:
             output = directory / _final_name("audio", *nametake, "wav")
@@ -1511,7 +1552,7 @@ async def _transcode_source(
             if epoch and nametake:
                 epoch_ms = _decode_epoch_ms(epoch)
                 if epoch_ms is not None:
-                    await _save_run_metadata(directory, epoch_ms, nametake, "audio", output.name, expected_duration_s)
+                    await _save_run_metadata(directory, epoch_ms, nametake, "audio", output.name, expected_duration_s, captured_at_ms)
         else:
             logger.error("assemble: audio ffmpeg failed for %s/%s", directory.name, epoch)
             source.rename(source.with_suffix(source.suffix + ".failed"))
@@ -1538,6 +1579,7 @@ async def _transcode_source(
                 "-err_detect", "ignore_err",
                 "-i", str(source),
                 "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                *CFR_ARGS,
                 *x264_args(),
                 "-an",
                 "-movflags", "+faststart",
@@ -1563,7 +1605,7 @@ async def _transcode_source(
                 epoch_ms = _decode_epoch_ms(epoch)
                 if epoch_ms is not None:
                     final_video = _final_name("video", nametake[0], nametake[1], "mp4") if nametake else _oname("video", epoch, "mp4")
-                    await _save_run_metadata(directory, epoch_ms, nametake, "video", final_video, expected_duration_s)
+                    await _save_run_metadata(directory, epoch_ms, nametake, "video", final_video, expected_duration_s, captured_at_ms)
         else:
             logger.error("assemble: video ffmpeg failed for %s/%s", directory.name, epoch)
             source.rename(source.with_suffix(source.suffix + ".failed"))
@@ -1592,6 +1634,7 @@ async def _transcode_source(
                 "-err_detect", "ignore_err",
                 "-i", str(source),
                 "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                *CFR_ARGS,
                 *x264_args(),
                 "-an",
                 "-movflags", "+faststart",
@@ -1607,9 +1650,12 @@ async def _transcode_source(
                 chunk.unlink(missing_ok=True)
             source.unlink(missing_ok=True)
             if epoch and nametake:
-                epoch_ms = _decode_epoch_ms(epoch)
+                # A restarted screen share has a sub-epoch ("<epoch>-s1"),
+                # which only decodes without its suffix. captured_at_ms says
+                # when this segment actually began.
+                epoch_ms = _decode_epoch_ms(epoch.split("-", 1)[0])
                 if epoch_ms is not None:
-                    await _save_run_metadata(directory, epoch_ms, nametake, "screen", output.name, expected_duration_s)
+                    await _save_run_metadata(directory, epoch_ms, nametake, "screen", output.name, expected_duration_s, captured_at_ms)
         else:
             logger.error("assemble: screen ffmpeg failed for %s/%s", directory.name, epoch)
             source.rename(source.with_suffix(source.suffix + ".failed"))
