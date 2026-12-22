@@ -55,17 +55,28 @@ def _store_path() -> Path:
     return Path(settings.recordings_dir) / ".sessions.json"
 
 
-def _save_sync():
-    """Synchronous implementation of _save — always run via asyncio.to_thread
-    (see _save below), never called directly, so it doesn't block the event
-    loop for the duration of the disk write."""
+def _snapshot() -> list[dict]:
+    """Serialisable copy of every session. Must run on the event-loop thread:
+    handlers mutate session.participants / identities / pending_guests in
+    place, and asdict() iterating those dicts from a worker thread could hit
+    "dictionary changed size during iteration" — which the save below would
+    then swallow, silently losing that persistence."""
+    data = []
+    for s in _sessions.values():
+        d = asdict(s)
+        d["created_at"] = s.created_at.isoformat()
+        data.append(d)
+    return data
+
+
+def _save_sync(data: list[dict] | None = None):
+    """Write the snapshot to disk — always run via asyncio.to_thread (see
+    _save below), never called directly, so it doesn't block the event loop
+    for the duration of the disk write."""
     try:
+        if data is None:
+            data = _snapshot()
         _store_path().parent.mkdir(parents=True, exist_ok=True)
-        data = []
-        for s in _sessions.values():
-            d = asdict(s)
-            d["created_at"] = s.created_at.isoformat()
-            data.append(d)
         tmp = _store_path().with_suffix(".tmp")
         with open(tmp, "w") as f:
             f.write(json.dumps(data, indent=2))
@@ -79,7 +90,7 @@ def _save_sync():
 async def _save():
     """Persist sessions to disk so they survive restarts. Every call site
     holds _lock while calling this, so callers only need `await _save()`."""
-    await asyncio.to_thread(_save_sync)
+    await asyncio.to_thread(_save_sync, _snapshot())
 
 
 def load():
@@ -225,11 +236,34 @@ async def purge_expired() -> list[str]:
     if settings.retention_days <= 0:
         return []
     cutoff = datetime.now() - timedelta(days=settings.retention_days)
-    expired = [sid for sid, s in list(_sessions.items()) if s.created_at < cutoff]
-    for sid in expired:
+    # Now also run periodically (see app/maintenance.py), so judge age from the
+    # session's last known activity (not just creation) and never pull one out
+    # from under a live recording, a guest still inside the post-end upload
+    # window, or outstanding chunks/assembly.
+    from app.routers.upload import session_in_use
+
+    def last_activity(s: "Session") -> datetime:
+        times = [s.created_at]
+        for iso in (s.ended_at, s.uploads_reopened_at):
+            try:
+                if iso:
+                    times.append(datetime.fromisoformat(iso))
+            except ValueError:
+                pass
+        return max(t.replace(tzinfo=None) for t in times)
+
+    deleted = []
+    for sid, s in list(_sessions.items()):
+        if last_activity(s) >= cutoff or session_in_use(s):
+            continue
+        # Re-check right before deleting: earlier deletions awaited.
+        current = _sessions.get(sid)
+        if current is None or session_in_use(current):
+            continue
         logger.info("Purging expired session %s", sid)
         await delete_session(sid)
-    return expired
+        deleted.append(sid)
+    return deleted
 
 
 async def purge_expired_r2() -> list[str]:

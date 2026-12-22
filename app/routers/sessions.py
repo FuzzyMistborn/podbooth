@@ -15,7 +15,7 @@ from livekit.api import AccessToken, VideoGrants
 
 from app.models import create_session, get_session, end_session, reopen_uploads, delete_session, touch, title_in_use, list_sessions
 from app.routers.upload import (
-    recover_orphaned_chunks, is_merging, has_assembly_task, session_has_assembly_task, direct_cloud_upload_enabled,
+    recover_orphaned_chunks, has_pending_chunks, is_merging, has_assembly_task, session_has_assembly_task, direct_cloud_upload_enabled,
     _session_assembly_jobs, _assembly_progress_fraction, _resolve_participant_dir,
 )
 from app.config import settings, ASSET_VERSION, APP_VERSION
@@ -938,7 +938,7 @@ async def assembly_status_route(session_id: str, participant: str = "", identity
     for pdir in pdirs:
         if not pdir.is_dir():
             continue
-        if any("_chunk_" in f.name for f in pdir.iterdir() if f.is_file()):
+        if has_pending_chunks(pdir):
             assembling = True
             break
         # Chunks are deleted as soon as the audio/video transcode finishes,

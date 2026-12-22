@@ -70,7 +70,7 @@ def test_recent_upload_reports_uploading_then_goes_idle(client, recordings_dir):
 
 def test_leftover_chunks_report_processing(client, recordings_dir):
     d, pdir = _make(client, recordings_dir)
-    (pdir / "audio_1_chunk_0.part").write_bytes(b"x")
+    (pdir / "audio_1_chunk_000000.raw").write_bytes(b"x")
     body = _status(client, d).json()
     assert body["participants"][0]["state"] == "processing"
     assert body["busy"] is True
@@ -78,7 +78,7 @@ def test_leftover_chunks_report_processing(client, recordings_dir):
 
 def test_uploading_outranks_processing(client, recordings_dir):
     d, pdir = _make(client, recordings_dir)
-    (pdir / "audio_1_chunk_0.part").write_bytes(b"x")
+    (pdir / "audio_1_chunk_000000.raw").write_bytes(b"x")
     upload._touch_upload(pdir)
     assert _status(client, d).json()["participants"][0]["state"] == "uploading"
 

@@ -25,6 +25,7 @@ import stat
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -149,8 +150,10 @@ def session_wrap_up_state(session) -> list[dict]:
         elif last is not None and now - last <= _UPLOAD_ACTIVE_WINDOW_S:
             state = "uploading"
         elif (has_assembly_task(pdir) or is_merging(pdir)
-              or any("_chunk_" in f.name for f in pdir.iterdir() if f.is_file())):
+              or has_pending_chunks(pdir)):
             state = "processing"
+        elif has_failed_group(pdir):
+            state = "failed"  # given up on, chunks still there — don't read as "done"
         else:
             state = "idle"
         out.append({"participant": pdir.name, "state": state, **extra})
@@ -177,6 +180,34 @@ def session_has_assembly_task(session_dir: Path) -> bool:
     assembly task (see has_assembly_task)."""
     prefix = str(session_dir) + "/"
     return any(key[0].startswith(prefix) for key in _assembly_in_progress)
+
+
+def session_in_use(session) -> bool:
+    """True if deleting this session now would pull files out from under
+    someone: it's recording, a guest can still upload into it (inside the
+    post-end grace window), a participant is sending right now, or chunks /
+    assembly are still outstanding."""
+    if session.recording:
+        return True
+    if session.ended:
+        try:
+            ended_at = datetime.fromisoformat(session.ended_at) if session.ended_at else None
+            if session.uploads_reopened_at:
+                reopened = datetime.fromisoformat(session.uploads_reopened_at)
+                ended_at = max(ended_at or reopened, reopened)
+        except ValueError:
+            ended_at = None
+        if ended_at is not None and datetime.now() - ended_at <= _POST_END_UPLOAD_GRACE:
+            return True
+    session_path = Path(settings.recordings_dir) / session.dir_name
+    if session_has_assembly_task(session_path):
+        return True
+    if not session_path.is_dir():
+        return False
+    for pdir in session_path.iterdir():
+        if pdir.is_dir() and (_upload_is_live(pdir) or has_pending_chunks(pdir)):
+            return True
+    return False
 
 
 def purge_session_state(session_dir: Path) -> None:
@@ -273,6 +304,125 @@ def _assembly_progress_fraction(jobs: list[dict]) -> float | None:
 # Prevents recover_orphaned_chunks from queuing duplicate tasks while ffmpeg runs.
 _assembly_in_progress: set[tuple[str, str, str]] = set()
 
+def _failed_glob(track_type: str, epoch: str) -> str:
+    epoch_tag = f"_{epoch}" if epoch else ""
+    return f"{track_type}{epoch_tag}_source*.failed"
+
+
+def _group_failed(directory: Path, track_type: str, epoch: str) -> bool:
+    """True once a (track_type, epoch) group has been given up on — a failed
+    transcode renames its source to *.failed, and _mark_group_failed leaves
+    the same kind of marker for failures that never got that far. Failed
+    groups keep their chunk files (so nothing is lost), but must no longer
+    read as "still assembling" or be re-queued by orphan recovery."""
+    return any(directory.glob(_failed_glob(track_type, epoch)))
+
+
+def _mark_group_failed(directory: Path, track_type: str, epoch: str, reason: str) -> None:
+    epoch_tag = f"_{epoch}" if epoch else ""
+    marker = directory / f"{track_type}{epoch_tag}_source.aborted.failed"
+    try:
+        marker.write_text(f"{reason}\n(delete this file to let orphan recovery retry the chunks)\n")
+    except OSError as e:
+        logger.warning("could not write failure marker %s: %s", marker, e)
+    _report_progress(directory, track_type, epoch, "failed", 1.0)
+
+
+def _chunk_groups(directory: Path):
+    """Yield each (track_type, epoch) that has chunk files here, once."""
+    seen: set[tuple[str, str]] = set()
+    for f in directory.iterdir():
+        m = _CHUNK_SCAN_RE.match(f.name)
+        if m and f.is_file():
+            g = (m.group(1), m.group(2) or "")
+            if g not in seen:
+                seen.add(g)
+                yield g
+
+
+def has_pending_chunks(directory: Path) -> bool:
+    """True if this participant directory holds chunk files for a group that
+    still has assembly ahead of it (failed groups don't count — see
+    _group_failed). Stops at the first live group."""
+    return any(not _group_failed(directory, t, e) for t, e in _chunk_groups(directory))
+
+
+def has_failed_group(directory: Path) -> bool:
+    """True if a group here was given up on but its chunks are still on disk."""
+    return any(_group_failed(directory, t, e) for t, e in _chunk_groups(directory))
+
+
+# A crash (disk briefly full, I/O error) is retried by orphan recovery a few
+# times before the group is parked as failed: parking on the first one meant a
+# one-off fault lost the track until someone deleted the marker by hand.
+_MAX_CRASH_ATTEMPTS = 3
+
+
+def _crash_file(directory: Path, track_type: str, epoch: str) -> Path:
+    epoch_tag = f"_{epoch}" if epoch else ""
+    return directory / f"{track_type}{epoch_tag}_crash.json"
+
+
+def _clear_crash_state(directory: Path, track_type: str, epoch: str) -> None:
+    """Called once a group produced its output: forget earlier crashes/parking."""
+    epoch_tag = f"_{epoch}" if epoch else ""
+    _crash_file(directory, track_type, epoch).unlink(missing_ok=True)
+    (directory / f"{track_type}{epoch_tag}_source.aborted.failed").unlink(missing_ok=True)
+
+
+def _handle_assembly_crash(directory: Path, track_type: str, epoch: str, exc: Exception, mark_failed: bool) -> None:
+    crash = _crash_file(directory, track_type, epoch)
+    try:
+        attempts = int(json.loads(crash.read_text()).get("attempts", 0)) + 1
+    except (OSError, ValueError, TypeError, AttributeError):
+        attempts = 1
+    try:
+        crash.write_text(json.dumps({"attempts": attempts, "last_error": repr(exc)}))
+    except OSError:
+        pass
+    _report_progress(directory, track_type, epoch, "failed", 1.0)
+    epoch_tag = f"_{epoch}" if epoch else ""
+    # A half-written concatenation/download is useless and can be big.
+    for stale in directory.glob(f"{track_type}{epoch_tag}_source.*"):
+        if not stale.name.endswith(".failed"):
+            stale.unlink(missing_ok=True)
+    if attempts < _MAX_CRASH_ATTEMPTS:
+        logger.warning("assemble: %s/%s epoch=%r crash %d/%d — recovery will retry",
+                       track_type, directory.name, epoch, attempts, _MAX_CRASH_ATTEMPTS)
+        return
+    if mark_failed:
+        _mark_group_failed(directory, track_type, epoch, f"gave up after {attempts} crashes: {exc!r}")
+    else:
+        # Cloud pull: stop re-downloading every sweep; the bucket copy is kept.
+        _cloudpull_marker(directory, track_type, epoch).unlink(missing_ok=True)
+        logger.error("cloud pull %s/%s epoch=%r gave up after %d crashes (bucket copy kept)",
+                     track_type, directory.name, epoch, attempts)
+
+
+def _spawn_assembly(directory: Path, track_type: str, epoch: str, coro, mark_failed: bool = True) -> asyncio.Task:
+    """Run an assembly coroutine as a tracked background task. Tasks used to be
+    created bare, so an exception inside one (disk full while concatenating,
+    say) was never logged, left the progress meter stuck mid-"combining", and
+    left the chunk files reading as "still assembling" forever."""
+    key = (str(directory), track_type, epoch)
+    _assembly_in_progress.add(key)
+
+    async def guarded():
+        try:
+            await coro
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.exception("assemble: %s/%s epoch=%r crashed", track_type, directory.name, epoch)
+            _handle_assembly_crash(directory, track_type, epoch, e, mark_failed)
+
+    task = asyncio.create_task(guarded())
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    task.add_done_callback(lambda _t, k=key: _assembly_in_progress.discard(k))
+    return task
+
+
 # How long a (track_type, epoch) group's chunk files must sit untouched before
 # recover_orphaned_chunks will treat it as abandoned rather than mid-upload.
 # A single hung attempt can legitimately leave the file untouched for close to
@@ -280,7 +430,11 @@ _assembly_in_progress: set[tuple[str, str, str]] = set()
 # the next attempt starts writing again — call it ~75s worst case for one
 # retry cycle. This threshold needs comfortable margin above that so a
 # still-retrying (not crashed) client isn't mistaken for abandoned mid-upload.
-ORPHAN_IDLE_THRESHOLD_S = 180
+# The client's retry budget per chunk is 10 minutes, so this must outlast that:
+# at 3 minutes the 5-minute maintenance sweep assembled the first half of a
+# take from a guest whose connection was merely down, and the late tail then
+# overwrote it. Live uploads are also detected directly (see _upload_is_live).
+ORPHAN_IDLE_THRESHOLD_S = 900
 
 # Take-number assignment: maps (dir, epoch) → (slug, take) so all tracks for
 # the same recording run share a consistent take number.
@@ -441,7 +595,16 @@ async def _save_run_metadata(
         if metadata_path.exists():
             try:
                 data = json.loads(metadata_path.read_text())
-            except Exception:
+            except Exception as e:
+                # Starting over from {} would silently drop every earlier run's
+                # start time (breaking export alignment) — keep the unreadable
+                # file for repair and say so loudly.
+                aside = metadata_path.with_name(f"recording_metadata.corrupt-{int(time.time())}.json")
+                logger.error("recording_metadata.json unreadable (%s) — moving it to %s", e, aside.name)
+                try:
+                    metadata_path.replace(aside)
+                except OSError:
+                    pass
                 data = {}
 
         runs: list = data.setdefault("runs", [])
@@ -460,7 +623,14 @@ async def _save_run_metadata(
         # that ffprobe's absolute empty/very-short heuristic alone can't see.
         if expected_duration_s is not None:
             run.setdefault("durations", {})[filename] = expected_duration_s
-        metadata_path.write_text(json.dumps(data, indent=2))
+        # Temp file + rename: a crash mid-write must never leave a truncated
+        # file that the read above would treat as corrupt.
+        tmp = metadata_path.with_name(".recording_metadata.json.tmp")
+        with open(tmp, "w") as f:
+            f.write(json.dumps(data, indent=2))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, metadata_path)
 
 
 def _resolve_participant_dir(session, participant: str, identity: str = "") -> Path:
@@ -482,7 +652,7 @@ def _resolve_participant_dir(session, participant: str, identity: str = "") -> P
         if path.is_dir() and marker.exists():
             owner = marker.read_text().strip()
             if owner and owner != identity:
-                path = base / f"{name}_{identity[-6:]}"
+                path = base / f"{name}_{re.sub(r'[^A-Za-z0-9_-]', '_', identity[-6:])}"
     return path
 
 
@@ -545,11 +715,14 @@ async def get_chunk_progress(
     # Must match participant_dir's naming exactly (participant/display-name
     # slug takes priority over identity) or this looks in the wrong directory
     # and always reports next_chunk=0 even when chunks already landed.
-    name = _display_slug(participant) if participant else _safe_name(identity or "")
-    if not name:
+    if not (participant or identity) or not (_display_slug(participant) if participant else _safe_name(identity or "")):
         return JSONResponse({"next_chunk": 0})
 
-    directory = Path(settings.recordings_dir) / session.dir_name / name
+    # Same resolution as participant_dir, including its display-name-collision
+    # handling: a second guest sharing a name lives in "<name>_<id suffix>",
+    # and reading the first guest's directory instead would report *their*
+    # chunks as already uploaded — letting this client delete its only copy.
+    directory = _resolve_participant_dir(session, participant, identity)
     if not directory.is_dir():
         return JSONResponse({"next_chunk": 0})
 
@@ -660,7 +833,10 @@ async def upload_chunk(
                 if size > max_size:
                     raise HTTPException(status_code=413, detail="Chunk exceeds size limit")
                 await f.write(piece)
-    except HTTPException:
+    except BaseException:
+        # Not just HTTPException: a client that disconnects mid-body, a full
+        # disk (OSError) or a cancelled request used to leave the .part file
+        # behind — and it counts toward the participant's storage cap.
         tmp_path.unlink(missing_ok=True)
         raise
 
@@ -795,14 +971,9 @@ async def finalize_track(request: Request):
     logger.info("finalize: %s/%s epoch=%r fmt=%s start_time_ms=%s", track_type, participant, epoch, fmt, f.start_time_ms)
     in_progress_key = (str(directory), track_type, epoch)
     if in_progress_key not in _assembly_in_progress:
-        _assembly_in_progress.add(in_progress_key)
-        task = asyncio.create_task(
-            assemble_track(directory, track_type, fmt, sample_rate, channels, epoch, session_id, participant,
-                           expected_duration_s)
-        )
-        _tasks.add(task)
-        task.add_done_callback(_tasks.discard)
-        task.add_done_callback(lambda _t, k=in_progress_key: _assembly_in_progress.discard(k))
+        _spawn_assembly(directory, track_type, epoch,
+                        assemble_track(directory, track_type, fmt, sample_rate, channels, epoch, session_id,
+                                       participant, expected_duration_s))
 
     return JSONResponse({"ok": True, "assembling": True})
 
@@ -1047,14 +1218,18 @@ async def cloud_upload_complete(request: Request):
     if in_progress_key not in _assembly_in_progress:
         _assembly_in_progress.add(in_progress_key)
         _report_progress(f.directory, f.track_type, f.epoch, "downloading", 0.0)
-        task = asyncio.create_task(_pull_cloud_source_and_assemble(f, key, ext))
-        _tasks.add(task)
-        task.add_done_callback(_tasks.discard)
-        task.add_done_callback(lambda _t, k=in_progress_key: _assembly_in_progress.discard(k))
+        _spawn_assembly(f.directory, f.track_type, f.epoch, _pull_cloud_source_and_assemble(f, key, ext),
+                        mark_failed=False)
 
     logger.info("cloud_upload_complete: %s/%s epoch=%r key=%s (%d parts, %d bytes) — pulling down",
                 f.track_type, f.participant, f.epoch, key, part_count, total_size)
     return JSONResponse({"ok": True, "assembling": True})
+
+
+# A transient bucket/network error shouldn't cost the whole pull: the bucket
+# copy is the only complete one until the transcode succeeds.
+_CLOUD_PULL_ATTEMPTS = 3
+_CLOUD_PULL_BACKOFF_S = 20
 
 
 async def _pull_cloud_source_and_assemble(f: _Finalize, key: str, ext: str) -> None:
@@ -1069,14 +1244,24 @@ async def _pull_cloud_source_and_assemble(f: _Finalize, key: str, ext: str) -> N
         _report_progress(f.directory, f.track_type, f.epoch, "downloading", _COMBINE_SHARE * fraction)
 
     started = time.monotonic()
-    try:
-        size = await asyncio.to_thread(s3.download_object_to_path, key, source, on_progress)
-    except Exception as e:
-        logger.error("cloud pull: download failed for %s (left in bucket): %s", key, e)
-        source.unlink(missing_ok=True)
-        _report_progress(f.directory, f.track_type, f.epoch, "failed", 1.0)
-        marker.unlink(missing_ok=True)
-        return
+    size = 0
+    for attempt in range(1, _CLOUD_PULL_ATTEMPTS + 1):
+        try:
+            size = await asyncio.get_running_loop().run_in_executor(
+                _PULL_POOL, s3.download_object_to_path, key, source, on_progress)
+            break
+        except Exception as e:
+            source.unlink(missing_ok=True)
+            if attempt < _CLOUD_PULL_ATTEMPTS:
+                delay = _CLOUD_PULL_BACKOFF_S * attempt
+                logger.warning("cloud pull: download of %s failed (attempt %d/%d), retrying in %.0fs: %s",
+                               key, attempt, _CLOUD_PULL_ATTEMPTS, delay, e)
+                await asyncio.sleep(delay)
+                continue
+            logger.error("cloud pull: download failed for %s (left in bucket): %s", key, e)
+            _report_progress(f.directory, f.track_type, f.epoch, "failed", 1.0)
+            marker.unlink(missing_ok=True)
+            return
     if size <= 0:
         logger.error("cloud pull: %s downloaded empty (left in bucket)", key)
         source.unlink(missing_ok=True)
@@ -1158,6 +1343,11 @@ async def assemble_track(
                 track_type, directory.name, epoch, source_ext,
             )
             subsumes_path.unlink(missing_ok=True)
+            # Leave the chunks (they're all that's left) but stop treating the
+            # group as in-flight: otherwise /assembly-status read "assembling"
+            # forever and orphan recovery re-queued it on every scan.
+            _mark_group_failed(directory, track_type, epoch,
+                               f"missing chunk 0 (container header); other missing indices: {missing}")
             return
 
     # The subsumes sidecar has served its only purpose (the gap check above).
@@ -1169,18 +1359,41 @@ async def assemble_track(
     # Byte-concatenate chunks in index order into one source file.
     source_ext = chunks[0].suffix  # .raw / .webm / .mp4
     source = directory / f"{track_type}{epoch_tag}_source{source_ext}"
-    copied = 0
     _report_progress(directory, track_type, epoch, "combining", 0.0)
-    async with aiofiles.open(source, "wb") as out:
-        for chunk in chunks:
-            async with aiofiles.open(chunk, "rb") as f:
-                while data := await f.read(1024 * 1024):
-                    await out.write(data)
-                    copied += len(data)
-            _report_progress(directory, track_type, epoch, "combining",
-                             _COMBINE_SHARE * copied / max(1, total_bytes))
+
+    def on_copied(copied: int) -> None:
+        _report_progress(directory, track_type, epoch, "combining", _COMBINE_SHARE * copied / max(1, total_bytes))
+
+    # One worker thread for the whole copy: aiofiles pays a thread hop per
+    # read *and* per write, which for multi-GB tracks in 1 MB pieces was
+    # thousands of round trips (and the dominant cost of "combining").
+    await asyncio.get_running_loop().run_in_executor(_CONCAT_POOL, _concat_files, chunks, source, on_copied)
 
     await _transcode_source(directory, track_type, fmt, sample_rate, channels, epoch, nametake, source, chunks, expected_duration_s)
+
+
+_CONCAT_BUFFER = 16 * 1024 * 1024
+# Multi-GB copies and bucket pulls get their own small pools: on the default
+# executor a burst of them (a restart re-queues every idle group) filled it
+# and stalled every other asyncio.to_thread call — chunk-size checks, session
+# saves, S3 requests.
+_CONCAT_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pb-concat")
+_PULL_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pb-pull")
+
+
+def _concat_files(parts: list[Path], dest: Path, on_copied=None) -> int:
+    """Byte-concatenate `parts` into `dest` (blocking — run in a thread).
+    Returns bytes written; on_copied(total_so_far) is called after each part."""
+    copied = 0
+    with open(dest, "wb") as out:
+        for part in parts:
+            with open(part, "rb") as src:
+                while data := src.read(_CONCAT_BUFFER):
+                    out.write(data)
+                    copied += len(data)
+            if on_copied:
+                on_copied(copied)
+    return copied
 
 
 async def assemble_from_source(
@@ -1217,6 +1430,21 @@ async def _transcode_source(
 ) -> bool:
     """Transcode `source` into this track's final file. Returns whether the
     transcode succeeded (on failure the source is kept as *.failed)."""
+    # A group that was assembled early (its guest looked idle) and then gets
+    # its late tail must not silently replace the take already produced.
+    if track_type == "video":
+        target = (directory / _final_name("video", nametake[0], nametake[1], "mp4")) if nametake \
+            else directory / _oname("video", epoch, "mp4")
+    elif nametake:
+        target = directory / _final_name(track_type, *nametake, "wav" if track_type == "audio" else "mp4")
+    else:
+        target = directory / _oname(track_type, epoch, "wav" if track_type == "audio" else "mp4")
+    if target.exists():
+        logger.error("assemble: %s already exists — refusing to overwrite it with %s/%s epoch=%r; "
+                     "the new chunks are kept", target.name, track_type, directory.name, epoch)
+        _mark_group_failed(directory, track_type, epoch, f"{target.name} already exists (late chunks for an "
+                           "already-assembled take); not overwriting")
+        return False
     # The output length ffmpeg's progress is measured against. Raw PCM's is
     # exact from its size; everything else uses the client-reported capture
     # length (None — an indeterminate meter — if it never sent one).
@@ -1233,7 +1461,7 @@ async def _transcode_source(
 
     on_progress(0.0 if duration_s else None)
 
-    async def run_encode(cmd: list[str]) -> bool:
+    async def run_encode(cmd: list[str], out: Path) -> bool:
         # A libx264 re-encode waits for one of the shared encode slots (see
         # max_concurrent_video_encodes) — several at once, each grabbing every
         # core, slowed the whole container to a crawl. A stream copy (h264
@@ -1243,7 +1471,8 @@ async def _transcode_source(
             _report_progress(directory, track_type, epoch, "queued", _COMBINE_SHARE)
         async with slot:
             on_progress(0.0 if duration_s else None)
-            return await _run_ffmpeg(cmd, directory, track_type, on_progress=on_progress, duration_s=duration_s)
+            return await _run_ffmpeg(cmd, directory, track_type, on_progress=on_progress, duration_s=duration_s,
+                                     output=out)
 
     if track_type == "audio":
         if nametake:
@@ -1270,7 +1499,8 @@ async def _transcode_source(
                 "-ac", "2",
                 str(output),
             ]
-        ok = await _run_ffmpeg(cmd, directory, track_type, on_progress=on_progress, duration_s=duration_s)
+        ok = await _run_ffmpeg(cmd, directory, track_type, on_progress=on_progress, duration_s=duration_s,
+                               output=output)
         _report_progress(directory, track_type, epoch, "done" if ok else "failed", 1.0)
         if ok:
             logger.info("assemble: audio output %s size=%d", output.name, output.stat().st_size)
@@ -1313,8 +1543,9 @@ async def _transcode_source(
                 "-movflags", "+faststart",
                 str(noaudio),
             ]
-        ok = await (_run_ffmpeg(cmd, directory, track_type, on_progress=on_progress, duration_s=duration_s)
-                    if codec == "h264" else run_encode(cmd))
+        ok = await (_run_ffmpeg(cmd, directory, track_type, on_progress=on_progress, duration_s=duration_s,
+                                output=noaudio)
+                    if codec == "h264" else run_encode(cmd, noaudio))
         _report_progress(directory, track_type, epoch, "done" if ok else "failed", 1.0)
         if ok:
             ok = await _probe_has_video(noaudio)
@@ -1366,8 +1597,9 @@ async def _transcode_source(
                 "-movflags", "+faststart",
                 str(output),
             ]
-        ok = await (_run_ffmpeg(cmd, directory, track_type, on_progress=on_progress, duration_s=duration_s)
-                    if codec == "h264" else run_encode(cmd))
+        ok = await (_run_ffmpeg(cmd, directory, track_type, on_progress=on_progress, duration_s=duration_s,
+                                output=output)
+                    if codec == "h264" else run_encode(cmd, output))
         _report_progress(directory, track_type, epoch, "done" if ok else "failed", 1.0)
         if ok:
             logger.info("assemble: screen output %s size=%d", output.name, output.stat().st_size)
@@ -1381,6 +1613,8 @@ async def _transcode_source(
         else:
             logger.error("assemble: screen ffmpeg failed for %s/%s", directory.name, epoch)
             source.rename(source.with_suffix(source.suffix + ".failed"))
+    if ok:
+        _clear_crash_state(directory, track_type, epoch)
     return ok
 
 
@@ -1469,6 +1703,7 @@ async def _try_merge_av(directory: Path, epoch: str = "", nametake=None, duratio
                 cmd, directory, "merge",
                 on_progress=lambda f: _report_progress(directory, "merge", epoch, "merging", f),
                 duration_s=merge_duration_s,
+                output=video_out,
             )
         finally:
             _merge_in_progress.discard(key)
@@ -1481,6 +1716,42 @@ async def _try_merge_av(directory: Path, epoch: str = "", nametake=None, duratio
             _merge_locks.pop(key, None)
         else:
             logger.error("merge_av: ffmpeg failed for %s", video_out.name)
+
+
+# An in-flight upload keeps touching its .part file; one untouched for this
+# long belongs to a request that died without cleaning up (server killed
+# mid-write, say) and is only costing the participant's storage cap.
+_STALE_PART_S = 15 * 60
+
+
+def _is_part_file(name: str) -> bool:
+    """Temp files a request/transcode/download leaves behind if it dies:
+    chunk ".part"s, cloud-pull "<source>.part", ffmpeg's hidden temp output."""
+    return name.endswith(".part") or (name.startswith(".") and "_source_tmp" in name)
+
+
+def _sweep_stale_part(f: Path, now: float) -> bool:
+    """Delete a temp file untouched for _STALE_PART_S. Returns True if it was
+    stale (removed), False if it still looks live."""
+    try:
+        if now - f.stat().st_mtime > _STALE_PART_S:
+            f.unlink()
+            logger.info("removed stale partial file %s", f.name)
+            return True
+    except OSError:
+        return True
+    return False
+
+
+def _upload_is_live(pdir: Path) -> bool:
+    """True if this participant is demonstrably uploading right now: a request
+    arrived recently, or their browser's heartbeat says "uploading"."""
+    now = time.monotonic()
+    last = _upload_activity.get(str(pdir))
+    if last is not None and now - last <= 2 * _UPLOAD_ACTIVE_WINDOW_S:
+        return True
+    rep = _client_upload_state.get(str(pdir))
+    return bool(rep and rep["state"] == "uploading" and now - rep["seen"] <= 3 * _CLIENT_HEARTBEAT_STALE_S)
 
 
 async def recover_orphaned_chunks(session) -> int:
@@ -1524,8 +1795,13 @@ async def recover_orphaned_chunks(session) -> int:
             continue
 
         pending: dict[tuple[str, str], tuple[str, float]] = {}  # (track_type, epoch) → (ext, latest_mtime)
+        fresh_part = False
         for f in pdir.iterdir():
             if not f.is_file():
+                continue
+            if _is_part_file(f.name):
+                if not _sweep_stale_part(f, now):
+                    fresh_part = True   # a request is still writing this chunk
                 continue
             m = _CHUNK_SCAN_RE.match(f.name)
             if not m:
@@ -1538,6 +1814,13 @@ async def recover_orphaned_chunks(session) -> int:
             prev = pending.get(key)
             pending[key] = (ext, max(mtime, prev[1]) if prev else mtime)
 
+        # Never assemble under a guest who is still sending: a stalled-but-
+        # retrying client keeps its heartbeat going, and an in-flight chunk
+        # leaves a fresh .part file.
+        if fresh_part or _upload_is_live(pdir):
+            queued += _recover_cloud_pulls(session, pdir)
+            continue
+
         for (track_type, epoch), (ext, latest_mtime) in pending.items():
             if now - latest_mtime < ORPHAN_IDLE_THRESHOLD_S:
                 continue
@@ -1545,21 +1828,15 @@ async def recover_orphaned_chunks(session) -> int:
             if in_progress_key in _assembly_in_progress:
                 continue
             epoch_tag = f"_{epoch}" if epoch else ""
-            source_glob = f"{track_type}{epoch_tag}_source*.failed"
-            if any(pdir.glob(source_glob)):
+            if _group_failed(pdir, track_type, epoch):
                 continue
             fmt = "pcm" if ext == "raw" else "container"
             logger.info(
                 "Recovering orphaned %s chunks in %s/%s (epoch=%r)",
                 track_type, session.dir_name, pdir.name, epoch,
             )
-            _assembly_in_progress.add(in_progress_key)
-            task = asyncio.create_task(
-                assemble_track(pdir, track_type, fmt, 48000, 2, epoch, session.id, pdir.name)
-            )
-            _tasks.add(task)
-            task.add_done_callback(_tasks.discard)
-            task.add_done_callback(lambda _t, k=in_progress_key: _assembly_in_progress.discard(k))
+            _spawn_assembly(pdir, track_type, epoch,
+                            assemble_track(pdir, track_type, fmt, 48000, 2, epoch, session.id, pdir.name))
             queued += 1
 
         queued += _recover_cloud_pulls(session, pdir)
@@ -1598,12 +1875,8 @@ def _recover_cloud_pulls(session, pdir: Path) -> int:
             continue
         logger.info("Recovering interrupted cloud pull of %s in %s/%s (epoch=%r)",
                     track_type, session.dir_name, pdir.name, epoch)
-        _assembly_in_progress.add(in_progress_key)
         _report_progress(pdir, track_type, epoch, "downloading", 0.0)
-        task = asyncio.create_task(_pull_cloud_source_and_assemble(f, key, ext))
-        _tasks.add(task)
-        task.add_done_callback(_tasks.discard)
-        task.add_done_callback(lambda _t, k=in_progress_key: _assembly_in_progress.discard(k))
+        _spawn_assembly(pdir, track_type, epoch, _pull_cloud_source_and_assemble(f, key, ext), mark_failed=False)
         queued += 1
     return queued
 
@@ -1679,18 +1952,40 @@ async def _watch_ffmpeg_progress(path: Path, duration_s: float, on_progress) -> 
             on_progress(min(1.0, int(matches[-1]) / 1e6 / duration_s))
 
 
+def _tmp_output_for(output: Path) -> Path:
+    """Where ffmpeg writes before the result is renamed to `output`. Dot-
+    prefixed (so Alice_*.wav take-number globs never see it) and carrying
+    "_source" (which every file listing / export / transcription filter
+    already skips) — a partial file must never look like a finished track."""
+    return output.with_name(f".{output.stem}_source_tmp{output.suffix}")
+
+
 async def _run_ffmpeg(cmd: list[str], directory: Path, track_type: str,
-                      on_progress=None, duration_s: float | None = None) -> bool:
+                      on_progress=None, duration_s: float | None = None,
+                      output: Path | None = None) -> bool:
+    """Run one ffmpeg command. When `output` is given (it must be the
+    command's last argument), ffmpeg writes to a temp file that is renamed
+    onto `output` only after a clean exit — a timeout, kill or failure used
+    to leave a truncated file under the real name, which then counted as a
+    finished track (and blocked the A/V merge from ever being retried)."""
+    tmp_output = None
+    if output is not None:
+        assert cmd[-1] == str(output), "output must be the last ffmpeg argument"
+        tmp_output = _tmp_output_for(output)
+        tmp_output.unlink(missing_ok=True)
+        cmd = [*cmd[:-1], str(tmp_output)]
     # Progress goes to a temp file rather than a pipe so proc.communicate()
     # (which drains stdout/stderr without deadlocking) stays as it was. Not in
     # the participant directory: the dashboard lists everything there.
     progress_path = None
     watcher = None
+    ok = False
     if on_progress and duration_s and duration_s > 0:
         fd, tmp = tempfile.mkstemp(prefix="pb_ffmpeg_progress_", suffix=".txt")
         os.close(fd)
         progress_path = Path(tmp)
         cmd = [cmd[0], "-progress", str(progress_path), "-nostats", *cmd[1:]]
+    proc = None
     try:
         proc = await asyncio.create_subprocess_exec(
             *niced(cmd),
@@ -1709,12 +2004,23 @@ async def _run_ffmpeg(cmd: list[str], directory: Path, track_type: str,
         if proc.returncode != 0:
             logger.error("ffmpeg failed (%s/%s): %s", directory.name, track_type, stderr.decode()[-2000:])
             return False
+        if tmp_output is not None:
+            os.replace(tmp_output, output)
+        ok = True
         return True
     except Exception as e:
         logger.error("Assembly failed (%s/%s): %s", directory.name, track_type, e)
         return False
     finally:
+        # A cancelled task (shutdown) used to leave ffmpeg running unattended.
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
         if watcher:
             watcher.cancel()
         if progress_path:
             progress_path.unlink(missing_ok=True)
+        if tmp_output is not None and not ok:
+            tmp_output.unlink(missing_ok=True)

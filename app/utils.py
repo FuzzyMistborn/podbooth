@@ -1,6 +1,7 @@
 """Small helpers shared across routers (previously duplicated in each)."""
 
 import asyncio
+import heapq
 import logging
 import secrets
 import shutil
@@ -35,14 +36,76 @@ async def run_subprocess(cmd: list[str], timeout_s: float, label: str = "") -> t
 # in dashboard.py) so the configured limit bounds all of them together.
 # Created on first use rather than at import so settings overrides (and each
 # test's event loop) are respected.
-_video_encode_slots: asyncio.Semaphore | None = None
+#
+# Waiters are served by priority, then arrival: guests are waiting on their
+# track transcodes (the post-upload "processing" meter), while a grid export is
+# a host's optional extra. This only reorders the queue: an export that is
+# already running still holds its slot until it finishes (up to
+# ffmpeg_timeout_s), and guests' transcodes wait behind it — raise
+# max_concurrent_video_encodes if that matters on your hardware.
+PRIORITY_TRANSCODE = 0
+PRIORITY_EXPORT = 1
 
 
-def video_encode_slot() -> asyncio.Semaphore:
+class _PrioritySlots:
+    def __init__(self, capacity: int):
+        self._free = capacity
+        self._waiters: list[tuple[int, int, asyncio.Future]] = []
+        self._seq = 0
+
+    def locked(self) -> bool:
+        return self._free <= 0
+
+    async def acquire(self, priority: int = PRIORITY_TRANSCODE) -> None:
+        if self._free > 0 and not self._waiters:
+            self._free -= 1
+            return
+        fut = asyncio.get_running_loop().create_future()
+        self._seq += 1
+        item = (priority, self._seq, fut)
+        heapq.heappush(self._waiters, item)
+        try:
+            await fut
+        except BaseException:
+            if fut.done() and not fut.cancelled():
+                self.release()  # granted just as we were cancelled — hand it on
+            elif item in self._waiters:
+                self._waiters.remove(item)
+                heapq.heapify(self._waiters)
+            raise
+
+    def release(self) -> None:
+        while self._waiters:
+            _, _, fut = heapq.heappop(self._waiters)
+            if not fut.done():
+                fut.set_result(None)  # slot passes straight to the waiter
+                return
+        self._free += 1
+
+
+class _SlotRequest:
+    """`async with video_encode_slot(priority):` plus .locked()."""
+    def __init__(self, slots: _PrioritySlots, priority: int):
+        self._slots, self._priority = slots, priority
+
+    def locked(self) -> bool:
+        return self._slots.locked()
+
+    async def __aenter__(self):
+        await self._slots.acquire(self._priority)
+
+    async def __aexit__(self, *exc):
+        self._slots.release()
+
+
+_video_encode_slots: _PrioritySlots | None = None
+
+
+def video_encode_slot(priority: int = PRIORITY_TRANSCODE) -> _SlotRequest:
     global _video_encode_slots
     if _video_encode_slots is None:
-        _video_encode_slots = asyncio.Semaphore(max(1, settings.max_concurrent_video_encodes))
-    return _video_encode_slots
+        _video_encode_slots = _PrioritySlots(max(1, settings.max_concurrent_video_encodes))
+    return _SlotRequest(_video_encode_slots, priority)
 
 
 def x264_args(crf: int | None = None) -> list[str]:

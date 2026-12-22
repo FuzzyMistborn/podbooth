@@ -182,18 +182,39 @@ async function idbGetAllChunks() {
   }
 }
 
+// Free space below which a recording is at risk regardless of what share of
+// the quota is used — a 12 Mbps video track writes ~90 MB a minute, so a
+// huge quota that is 80% full can still leave less than an hour of room.
+const IDB_MIN_FREE_BYTES = 1024 * 1024 * 1024;
+
 // Best-effort pre-flight check so a browser that's already nearly out of
 // storage quota surfaces a warning before recording starts, rather than
-// failing silently mid-write later.
+// failing silently mid-write later. Returns {usage, quota, free} when either
+// over 90% of the quota is used or under IDB_MIN_FREE_BYTES is left.
 async function idbCheckQuota() {
   try {
     if (!navigator.storage || !navigator.storage.estimate) return null;
     const { usage, quota } = await navigator.storage.estimate();
-    if (quota && usage / quota > 0.9) {
-      return { usage, quota };
+    if (quota && (usage / quota > 0.9 || quota - usage < IDB_MIN_FREE_BYTES)) {
+      return { usage, quota, free: quota - usage };
     }
   } catch (e) {
     // ignore — quota estimation is advisory only
   }
   return null;
+}
+
+// Recording is local-only until stop, so IndexedDB holds the only copy of a
+// take. Without persistent storage the browser may evict it under disk
+// pressure (best-effort storage is evictable). Returns true when the origin's
+// storage is persistent, false when the browser declined, null when the API
+// is unavailable or threw.
+async function idbRequestPersistence() {
+  try {
+    if (!navigator.storage || !navigator.storage.persist) return null;
+    if (navigator.storage.persisted && await navigator.storage.persisted()) return true;
+    return !!(await navigator.storage.persist());
+  } catch (e) {
+    return null;
+  }
 }

@@ -209,7 +209,7 @@ async def _transcribe_chunked(
 
 async def _wait_for_assembly(session_dir: Path, timeout_s: int = 600):
     """Poll until no in-flight assembly tasks and no chunk files remain for this session."""
-    from app.routers.upload import _assembly_in_progress
+    from app.routers.upload import _assembly_in_progress, has_pending_chunks
 
     for _ in range(timeout_s // 5):
         session_dir_prefix = str(session_dir) + "/"
@@ -217,7 +217,7 @@ async def _wait_for_assembly(session_dir: Path, timeout_s: int = 600):
         has_chunks = False
         if session_dir.is_dir():
             for pdir in session_dir.iterdir():
-                if pdir.is_dir() and any("_chunk_" in f.name for f in pdir.iterdir() if f.is_file()):
+                if pdir.is_dir() and has_pending_chunks(pdir):
                     has_chunks = True
                     break
         if not in_flight and not has_chunks:

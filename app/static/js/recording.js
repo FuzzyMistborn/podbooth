@@ -124,8 +124,9 @@ function _startQuotaMonitor() {
     if (low && !_quotaWarned) {
       _quotaWarned = true;
       const pct = Math.round((low.usage / low.quota) * 100);
-      console.warn(`Storage quota critically low (${pct}% used) during recording`);
-      showToast?.(`Storage almost full (${pct}% used) — free up space or stop soon to avoid losing data`);
+      const freeMb = Math.round((low.free ?? (low.quota - low.usage)) / (1024 * 1024));
+      console.warn(`Storage quota critically low (${pct}% used, ${freeMb} MB free) during recording`);
+      showToast?.(`Storage almost full (${freeMb} MB free) — free up space or stop soon to avoid losing data`);
     } else if (!low) {
       _quotaWarned = false; // re-arm in case it dips low again later
     }
@@ -341,6 +342,14 @@ async function startLocalRecording() {
           const pct = Math.round((low.usage / low.quota) * 100);
           recLog('startLocalRecording: storage quota critically low (%d%% used)', pct);
           console.warn(`Storage quota critically low (${pct}% used) — recording durability may be affected`);
+        }
+      });
+    }
+    if (typeof idbRequestPersistence === 'function') {
+      idbRequestPersistence().then(persistent => {
+        recLog('startLocalRecording: persistent storage %s', persistent);
+        if (persistent === false) {
+          console.warn('Persistent storage not granted — the browser may evict recorded chunks if the disk fills up');
         }
       });
     }

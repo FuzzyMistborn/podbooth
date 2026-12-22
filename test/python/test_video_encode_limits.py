@@ -67,7 +67,7 @@ async def _run_two_video_transcodes(tmp_path, monkeypatch, *, codec="vp9"):
     cmds = []
     stages_seen = set()
 
-    async def fake_run_ffmpeg(cmd, directory, track_type, on_progress=None, duration_s=None):
+    async def fake_run_ffmpeg(cmd, directory, track_type, on_progress=None, duration_s=None, output=None):
         nonlocal running, peak
         cmds.append(cmd)
         running += 1
@@ -139,3 +139,45 @@ async def test_h264_stream_copy_does_not_wait_for_an_encode_slot(tmp_path, monke
     assert peak == 2
     assert "queued" not in stages_seen
     assert all("copy" in c for c in cmds)
+
+
+@pytest.mark.asyncio
+async def test_track_transcodes_jump_ahead_of_a_waiting_export(monkeypatch):
+    """A grid export queued before a guest's track transcode still yields to it."""
+    monkeypatch.setattr(utils, "_video_encode_slots", None)
+    monkeypatch.setattr(utils.settings, "max_concurrent_video_encodes", 1)
+    order = []
+
+    async def job(name, priority):
+        async with utils.video_encode_slot(priority):
+            order.append(name)
+            await asyncio.sleep(0.01)
+
+    async with utils.video_encode_slot(utils.PRIORITY_TRANSCODE):  # hold the only slot
+        export = asyncio.create_task(job("export", utils.PRIORITY_EXPORT))
+        await asyncio.sleep(0)
+        t1 = asyncio.create_task(job("t1", utils.PRIORITY_TRANSCODE))
+        t2 = asyncio.create_task(job("t2", utils.PRIORITY_TRANSCODE))
+        await asyncio.sleep(0)
+        assert utils.video_encode_slot().locked()
+
+    await asyncio.gather(export, t1, t2)
+    assert order == ["t1", "t2", "export"]  # same priority keeps arrival order
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_waiter_does_not_leak_its_slot(monkeypatch):
+    monkeypatch.setattr(utils, "_video_encode_slots", None)
+    monkeypatch.setattr(utils.settings, "max_concurrent_video_encodes", 1)
+
+    async def waiter():
+        async with utils.video_encode_slot():
+            await asyncio.sleep(0.01)
+
+    async with utils.video_encode_slot():
+        w = asyncio.create_task(waiter())
+        await asyncio.sleep(0)
+        w.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await w
+    assert not utils.video_encode_slot().locked()

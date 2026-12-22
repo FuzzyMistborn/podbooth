@@ -242,12 +242,39 @@ async def test_pull_failure_keeps_the_bucket_copy_and_marks_the_job_failed(sessi
         raise ConnectionError("reset by peer")
 
     monkeypatch.setattr(s3, "download_object_to_path", broken_download)
+    monkeypatch.setattr(upload, "_CLOUD_PULL_BACKOFF_S", 0)
 
     await upload._pull_cloud_source_and_assemble(_finalize(directory), KEY, "raw")
 
     assert bucket.deleted == []
     assert not (directory / "audio_ep1_source.raw").exists()
     assert [v["stage"] for v in upload._assembly_progress.values()] == ["failed"]
+
+
+@pytest.mark.asyncio
+async def test_pull_retries_a_transient_download_failure(session, recordings_dir, bucket, monkeypatch):
+    directory = recordings_dir / session.dir_name / "Alice"
+    directory.mkdir(parents=True)
+    calls = []
+
+    def flaky_download(key, dest, on_progress=None):
+        calls.append(key)
+        if len(calls) < 3:
+            raise ConnectionError("reset by peer")
+        dest.write_bytes(b"audio-bytes")
+        return 11
+
+    async def fake_assemble(*a, **k):
+        return True
+
+    monkeypatch.setattr(s3, "download_object_to_path", flaky_download)
+    monkeypatch.setattr(upload, "_CLOUD_PULL_BACKOFF_S", 0)
+    monkeypatch.setattr(upload, "assemble_from_source", fake_assemble)
+
+    await upload._pull_cloud_source_and_assemble(_finalize(directory), KEY, "raw")
+
+    assert len(calls) == 3
+    assert bucket.deleted == [KEY]  # the retry got through, so the transcode ran and the bucket copy went
 
 
 def test_deleting_a_session_also_clears_its_leftover_raw_uploads(monkeypatch):
