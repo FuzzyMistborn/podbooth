@@ -1,4 +1,7 @@
-"""NLE/DAW project file export: OpenTimelineIO, FCPXML, Reaper RPP."""
+"""NLE/DAW project file export: OpenTimelineIO, FCPXML, Reaper RPP.
+
+Media is referenced by bare filename: editor-portal downloads and the
+dashboard zip put every file in one folder, next to the project file."""
 
 import asyncio
 import json
@@ -7,6 +10,7 @@ import re
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
@@ -205,11 +209,18 @@ async def _resolve_runs(session) -> list[dict]:
                     "duration_s": known_dur,
                 }
         if resolved_tracks:
+            # Tracks don't all start together (a screen share can begin much
+            # later): the run starts with its earliest, and each keeps its delay.
+            start_ms = normalize_start_ms(run.get("start_ms", 0))
+            starts = {t: run.get("starts", {}).get(t) or start_ms for t in resolved_tracks}
+            start_ms = min(starts.values())
+            for track_type, info in resolved_tracks.items():
+                info["delay_s"] = (starts[track_type] - start_ms) / 1000.0
             result.append({
                 "participant": run["participant"],
                 "slug": run.get("slug", run["participant"]),
                 "take": run["take"],
-                "start_ms": normalize_start_ms(run.get("start_ms", 0)),
+                "start_ms": start_ms,
                 "tracks": resolved_tracks,
             })
     _place_untimed_runs(result)
@@ -259,13 +270,13 @@ def _build_otio_json(title: str, runs: list[dict], markers: list[dict] | None = 
 
     for run in runs:
         offset_s = max(0.0, (run["start_ms"] - base_ms) / 1000.0)
-        offset_frames = round(offset_s * RATE)
 
         for track_type in ("audio", "video", "screen"):
             if track_type not in run["tracks"]:
                 continue
             info = run["tracks"][track_type]
             dur_frames = round(info["duration_s"] * RATE)
+            offset_frames = round((offset_s + info.get("delay_s", 0.0)) * RATE)
 
             label = run["participant"]
             if run["take"] > 1:
@@ -289,7 +300,7 @@ def _build_otio_json(title: str, runs: list[dict], markers: list[dict] | None = 
                 "media_reference": {
                     "OTIO_SCHEMA": "ExternalReference.1",
                     "metadata": {}, "name": "", "available_image_bounds": None,
-                    "target_url": f"{run['participant']}/{info['filename']}",
+                    "target_url": info["filename"],
                     "available_range": _tr(0, dur_frames),
                 },
                 "active_media_reference_key": "DEFAULT_MEDIA",
@@ -342,7 +353,7 @@ def _fcpxml_time(seconds: float) -> str:
 def _build_fcpxml(title: str, runs: list[dict], markers: list[dict] | None = None) -> str:
     base_ms = min((r["start_ms"] for r in runs), default=0)
     total_s = max(
-        (run["start_ms"] - base_ms) / 1000.0 + info["duration_s"]
+        (run["start_ms"] - base_ms) / 1000.0 + info.get("delay_s", 0.0) + info["duration_s"]
         for run in runs
         for info in run["tracks"].values()
     )
@@ -361,7 +372,7 @@ def _build_fcpxml(title: str, runs: list[dict], markers: list[dict] | None = Non
                 "id": aid,
                 "name": _xml_escape(info["filename"]),
                 "uid": uuid.uuid4().hex.upper(),
-                "src": _xml_escape(info["path"].resolve().as_uri()),
+                "src": _xml_escape(quote(info["filename"])),
                 "duration": _fcpxml_time(info["duration_s"]),
                 "hasAudio": "1" if is_audio else "0",
                 "hasVideo": "0" if is_audio else "1",
@@ -375,8 +386,8 @@ def _build_fcpxml(title: str, runs: list[dict], markers: list[dict] | None = Non
         '<!DOCTYPE fcpxml>',
         '<fcpxml version="1.9">',
         '  <resources>',
-        f'    <format id="{format_id}" frameDuration="100/2500s"'
-        f' name="FFVideoFormat1080p25" width="1920" height="1080"/>',
+        f'    <format id="{format_id}" frameDuration="100/3000s"'
+        f' name="FFVideoFormat1080p30" width="1920" height="1080"/>',
     ]
     for a in assets:
         lines.append(
@@ -414,12 +425,12 @@ def _build_fcpxml(title: str, runs: list[dict], markers: list[dict] | None = Non
             role_attr = f' role="dialogue.{_xml_escape(run["participant"])}"' if tag == "audio" else ""
             lines.append(
                 f'              <{tag} name="{_xml_escape(name)}" lane="{lane}" ref="{aid}"'
-                f' offset="{_fcpxml_time(offset_s)}" duration="{_fcpxml_time(info["duration_s"])}"'
+                f' offset="{_fcpxml_time(offset_s + info.get('delay_s', 0.0))}" duration="{_fcpxml_time(info["duration_s"])}"'
                 f' start="0s"{role_attr}/>'
             )
             lane -= 1
 
-    one_frame = _fcpxml_time(1.0 / 25)
+    one_frame = _fcpxml_time(1.0 / 30)
     for mk in (markers or []):
         start_s = min(max(0.0, mk["time_s"]), total_s)
         lines.append(
@@ -465,11 +476,10 @@ def _build_reaper_rpp(title: str, runs: list[dict], markers: list[dict] | None =
         if "audio" not in run["tracks"]:
             continue
         info = run["tracks"]["audio"]
-        offset_s = max(0.0, (run["start_ms"] - base_ms) / 1000.0)
+        offset_s = max(0.0, (run["start_ms"] - base_ms) / 1000.0) + info.get("delay_s", 0.0)
         track_name = run["participant"]
         if run["take"] > 1:
             track_name += f" Take {run['take']}"
-        rel_path = f"{run['participant']}/{info['filename']}"
 
         lines += [
             f'  <TRACK {_rpp_guid()}',
@@ -497,7 +507,7 @@ def _build_reaper_rpp(title: str, runs: list[dict], markers: list[dict] | None =
             f'      CHANMODE 0',
             f'      GUID {_rpp_guid()}',
             f'      <SOURCE WAVE',
-            f'        FILE "{rel_path}"',
+            f'        FILE "{info["filename"]}"',
             f'      >',
             f'    >',
             f'  >',

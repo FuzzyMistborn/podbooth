@@ -273,12 +273,50 @@ function hasActiveRecorders() {
   );
 }
 
+// ── Server clock ─────────────────────────────────────────────────────────────
+// Exports line participants up by when each track started. Every browser's wall
+// clock is off by its own amount, so starts are stamped in server time instead:
+// performance.now() plus an offset measured against /api/upload/time.
+const CLOCK_SAMPLES = 5;
+let _serverClockOffset = null; // server epoch ms minus performance.now()
+
+// The sample with the shortest round trip has the least room for error: the
+// server read its clock somewhere inside it, assumed here to be the middle.
+// A failed sync keeps any earlier offset.
+async function syncServerClock() {
+  let best = null;
+  for (let i = 0; i < CLOCK_SAMPLES; i++) {
+    try {
+      const sent = performance.now();
+      const res = await _fetchWithTimeout('/api/upload/time', { cache: 'no-store' }, 5000);
+      const body = await res.json();
+      const received = performance.now();
+      if (!res.ok || !Number.isFinite(body.server_ms)) continue;
+      const rtt = received - sent;
+      if (!best || rtt < best.rtt) best = { rtt, offset: body.server_ms - (sent + received) / 2 };
+    } catch (e) {
+      recLog('syncServerClock: sample failed: %s', e);
+    }
+  }
+  if (!best) return;
+  _serverClockOffset = best.offset;
+  recLog('syncServerClock: rtt=%dms', best.rtt);
+}
+
+// Timing metadata for a track whose capture began at perfMs (performance.now()).
+function _startTimes(perfMs) {
+  const times = { start_time_ms: perfMs };
+  if (_serverClockOffset != null && perfMs != null) times.captured_at_ms = Math.round(_serverClockOffset + perfMs);
+  return times;
+}
+
 async function startLocalRecording() {
   // Don't run two starts at once (data-channel message + poll can both fire),
   // and don't restart if we're already capturing.
   if (recordingStarting || hasActiveRecorders()) return;
   recordingStarting = true;
   recLog('startLocalRecording: begin');
+  syncServerClock(); // not awaited: timestamps are only needed once chunks flush
   try {
     // Don't start capturing until the local tracks exist, or we'd record
     // nothing. The status poll can fire before LiveKit finishes connecting.
@@ -494,7 +532,7 @@ function startVideoRecording() {
       // payload) so a crash-recovery pass, which never sees onstop's
       // pendingFinalizeMeta, can still recover A/V offset alignment from
       // whatever chunk survives in IndexedDB.
-      enqueueChunk(e.data, 'video', videoExt, { start_time_ms: videoStartTime });
+      enqueueChunk(e.data, 'video', videoExt, _startTimes(videoStartTime));
     } else {
       recLog('video ondataavailable: empty chunk (skipped)');
     }
@@ -512,7 +550,7 @@ function startVideoRecording() {
     videoCanvasCtx = null;
     finalizeTrack('video', {
       format: 'container',
-      start_time_ms: videoStartTime,
+      ..._startTimes(videoStartTime),
       has_audio_sync: hasAudioSync,
       expected_duration_s: (performance.now() - videoStartTime) / 1000,
     });
@@ -542,6 +580,7 @@ function cleanupLocalScreen() {
       // onstop will never fire, so finalize manually to avoid losing the chunks.
       finalizeTrack('screen', {
         format: 'container',
+        ..._startTimes(screenStartTime),
         expected_duration_s: screenStartTime != null ? (performance.now() - screenStartTime) / 1000 : undefined,
       }, screenEpoch || recordingEpoch);
     }
@@ -589,7 +628,7 @@ function startScreenRecording() {
   screenRecorder.ondataavailable = e => {
     if (e.data && e.data.size > 0) {
       recLog('screen ondataavailable: chunk=%d size=%d bytes epoch=%s', chunkIndex.screen, e.data.size, screenEpoch);
-      enqueueChunk(e.data, 'screen', screenExt, { start_time_ms: screenStartTime }, screenEpoch);
+      enqueueChunk(e.data, 'screen', screenExt, _startTimes(screenStartTime), screenEpoch);
     } else {
       recLog('screen ondataavailable: empty chunk (skipped)');
     }
@@ -601,6 +640,7 @@ function startScreenRecording() {
   screenRecorder.onstop = () => {
     finalizeTrack('screen', {
       format: 'container',
+      ..._startTimes(screenStartTime),
       expected_duration_s: (performance.now() - screenStartTime) / 1000,
     }, screenEpoch);
   };
@@ -801,7 +841,7 @@ function flushPcm(isLast) {
     pcmFramesWritten += frames;
     const audioIdx = chunkIndex.audio;
     recLog('flushPcm: chunk=%d offsetS=%.2f durationS=%.2f isLast=%s', audioIdx, chunkOffsetS, durationS, isLast);
-    enqueueChunk(new Blob([interleaved.buffer]), 'audio', 'raw', { chunk_offset_s: chunkOffsetS, start_time_ms: audioStartTime });
+    enqueueChunk(new Blob([interleaved.buffer]), 'audio', 'raw', { chunk_offset_s: chunkOffsetS, ..._startTimes(audioStartTime) });
   } else if (isLast) {
     recLog('flushPcm(last): pcmFrames=0, nothing to flush');
   }
@@ -813,7 +853,7 @@ function flushPcm(isLast) {
       format: 'pcm',
       sample_rate: pcmCtx ? pcmCtx.sampleRate : 48000,
       channels: pcmChannels,
-      start_time_ms: audioStartTime,
+      ..._startTimes(audioStartTime),
       expected_duration_s: totalS,
     });
   }
@@ -846,7 +886,7 @@ function startOpusFallback() {
   });
   audioRecorder.ondataavailable = e => {
     if (e.data && e.data.size > 0) {
-      enqueueChunk(e.data, 'audio', ext, { start_time_ms: audioStartTime });
+      enqueueChunk(e.data, 'audio', ext, _startTimes(audioStartTime));
     }
   };
   audioRecorder.onerror = e => {
@@ -856,7 +896,7 @@ function startOpusFallback() {
   audioRecorder.onstop = () => {
     finalizeTrack('audio', {
       format: 'container',
-      start_time_ms: audioStartTime,
+      ..._startTimes(audioStartTime),
       expected_duration_s: (performance.now() - audioStartTime) / 1000,
     });
   };
