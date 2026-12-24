@@ -389,12 +389,18 @@
         <span id="record-label">REC</span>
       </button>
 
-      <button class="ctrl-btn stop-btn" id="btn-stop-rec" title="Stop recording [R]" style="display:none">
+      <button class="ctrl-btn stop-btn" id="btn-stop-rec" title="Stop recording, after a sync beep [R]" style="display:none">
         <svg viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16"/></svg>
         <span>STOP</span>
       </button>
       {% endif %}
       <div class="topic-group" id="topic-group" style="display:none">
+        {% if is_host %}
+        <button class="ctrl-btn sync-btn" id="btn-sync-beep" title="Add a sync beep to everyone's recorded audio">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h3l3-8 4 16 3-8h5"/></svg>
+          <span>SYNC</span>
+        </button>
+        {% endif %}
         <button class="ctrl-btn topic-btn" id="btn-new-topic" title="Save a topic marker [M]">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
         </button>
@@ -478,7 +484,7 @@
 
 <div class="countdown-overlay hidden" id="countdown-overlay">
   <div class="countdown-number" id="countdown-number"></div>
-  <div class="countdown-label">Recording starts in…</div>
+  <div class="countdown-label" id="countdown-label">Recording starts in…</div>
 </div>
 
 <div class="upload-banner hidden" id="upload-banner"></div>

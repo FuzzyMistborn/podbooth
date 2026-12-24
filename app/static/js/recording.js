@@ -65,6 +65,7 @@ async function startRecording() {
   if (btnRecord) btnRecord.disabled = false;
   setRecordingUI(true);
   await startLocalRecording();
+  _scheduleAutoSyncBeep();
 }
 
 
@@ -224,6 +225,116 @@ function updateRecTimer() {
   const m = String(Math.floor(elapsed / 60)).padStart(2, '0');
   const s = String(elapsed % 60).padStart(2, '0');
   recTime.textContent = `${m}:${s}`;
+}
+
+// ── Sync beep ────────────────────────────────────────────────────────────────
+// A tone written into every participant's recorded audio at the same
+// server-clock instant, for the editor to line tracks up by. It is never played
+// out loud: headphones and echo cancellation would keep it off other mics.
+const AUTO_SYNC_DELAY_MS = 3000;
+const SYNC_BEEP_LEAD_MS = 3500; // time for the message to arrive, plus 3-2-1
+const SYNC_BEEP_MAX_DELAY_MS = 30 * 1000;
+let _autoSyncTimer = null;
+let _syncCountdownTimers = [];
+
+function _scheduleAutoSyncBeep() {
+  const epoch = recordingEpoch;
+  clearTimeout(_autoSyncTimer);
+  _autoSyncTimer = setTimeout(() => {
+    // Not if this take was stopped (or retaken) in the meantime.
+    if (isRecording && recordingEpoch === epoch) sendSyncBeep();
+  }, AUTO_SYNC_DELAY_MS);
+}
+
+// Host: pick the instant, tell everyone, and do the same here.
+async function sendSyncBeep() {
+  if (!isRecording) return;
+  if (_serverClockOffset == null) await syncServerClock();
+  if (_serverClockOffset == null) {
+    showToast('Could not send sync beep — server clock unavailable');
+    return;
+  }
+  const atMs = Math.round(_serverClockOffset + performance.now() + SYNC_BEEP_LEAD_MS);
+  broadcastData({ type: 'sync_beep', at_ms: atMs }); // not awaited: the instant is already fixed
+  await scheduleSyncBeep(atMs);
+  return atMs;
+}
+
+// Time kept recording after the closing beep's instant: the tone itself, plus
+// room for participants whose clock sync is a little off.
+const SYNC_BEEP_TAIL_MS = 600;
+
+// The host's STOP button: one last beep, then the normal stop. A fatal storage
+// error calls stopRecording() directly, since it can't wait.
+async function stopRecordingWithBeep() {
+  if (btnStopRec) btnStopRec.disabled = true;
+  clearTimeout(_autoSyncTimer); // a late automatic beep would displace this one
+  const epoch = recordingEpoch;
+  try {
+    // Without a clock offset there's no beep to send, and syncing now could
+    // hold up the stop for many seconds.
+    if (_serverClockOffset != null) {
+      const atMs = await sendSyncBeep();
+      if (atMs) {
+        const waitMs = atMs + SYNC_BEEP_TAIL_MS - (_serverClockOffset + performance.now());
+        await new Promise(resolve => setTimeout(resolve, waitMs));
+      }
+    }
+  } catch (e) {
+    recLog('stopRecordingWithBeep: closing beep failed: %s', e && e.message);
+  }
+  // Something else (a storage failure) may have stopped this take meanwhile.
+  if (!isRecording || recordingEpoch !== epoch) return;
+  await stopRecording();
+}
+
+// Everyone: have the worklet write the beep at server time atMs. A beep that
+// can't be placed on time is skipped, since a misplaced one would mislead.
+async function scheduleSyncBeep(atMs) {
+  if (!isRecording) return;
+  if (_serverClockOffset == null) await syncServerClock();
+  const delayMs = atMs - (_serverClockOffset + performance.now());
+  if (_serverClockOffset == null || !(delayMs > 0 && delayMs <= SYNC_BEEP_MAX_DELAY_MS)) {
+    recLog('scheduleSyncBeep: skipped, offset=%s delayMs=%s', _serverClockOffset, delayMs);
+    showToast('Sync beep missed on your track');
+    return;
+  }
+  if (!pcmCapturing || !pcmNode) {
+    recLog('scheduleSyncBeep: skipped, no PCM capture running');
+    showToast('Sync beep could not be added to your audio');
+    return;
+  }
+  pcmNode.port.postMessage({ type: 'beep', at_time: pcmCtx.currentTime + delayMs / 1000 });
+  recLog('scheduleSyncBeep: beep in %dms', delayMs);
+  _showSyncCountdown(delayMs);
+}
+
+// 3-2-1-SYNC, timed so SYNC appears as the beep is written.
+function _showSyncCountdown(delayMs) {
+  const overlay = document.getElementById('countdown-overlay');
+  if (!overlay) return;
+  const numEl = document.getElementById('countdown-number');
+  const labelEl = document.getElementById('countdown-label');
+  const button = document.getElementById('btn-sync-beep');
+  _syncCountdownTimers.forEach(clearTimeout);
+  if (button) button.disabled = true;
+
+  const show = (text) => {
+    labelEl.textContent = 'Sync beep';
+    numEl.textContent = text;
+    numEl.style.animation = 'none';
+    void numEl.offsetWidth; // force reflow to restart CSS animation
+    numEl.style.animation = '';
+    overlay.classList.remove('hidden');
+  };
+  _syncCountdownTimers = [3, 2, 1, 0]
+    .filter(n => delayMs >= n * 1000)
+    .map(n => setTimeout(() => show(n || 'SYNC'), delayMs - n * 1000));
+  _syncCountdownTimers.push(setTimeout(() => {
+    overlay.classList.add('hidden');
+    labelEl.textContent = 'Recording starts in…';
+    if (button) button.disabled = false;
+  }, delayMs + 600));
 }
 
 // ── Local capture ────────────────────────────────────────────────────────────
@@ -683,11 +794,17 @@ function _onPcmMessage(e) {
   // regardless of mute state; we silence them ourselves here so muted
   // periods are real silence (not real audio, not a gap) consistently
   // across browsers instead of depending on browser-specific behavior.
-  pcmBuffers.push(micMuted ? channels.map(ch => new Float32Array(ch.length)) : channels);
+  pcmBuffers.push(micMuted ? channels.map(ch => _silenceExceptBeep(ch, channels.beep)) : channels);
   pcmFrames += channels[0].length;
   if (pcmFrames >= pcmCtx.sampleRate * 5) {
     flushPcm(false);
   }
+}
+
+function _silenceExceptBeep(samples, beep) {
+  const out = new Float32Array(samples.length);
+  if (beep) out.set(samples.subarray(beep[0], beep[1]), beep[0]);
+  return out;
 }
 
 // Clone the mic track for our own PCM tap instead of sharing LiveKit's

@@ -2866,7 +2866,19 @@ body.no-mirror .participant-tile.local video { transform: none; }
 /* ── New topic group ─────────────────────────────────────────── */
 .topic-group {
   position: relative;
+  display: flex;
+  gap: 8px;
 }
+.ctrl-btn.sync-btn {
+  width: auto;
+  padding: 0 12px;
+  gap: 6px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  letter-spacing: 0.08em;
+}
+.ctrl-btn.sync-btn:disabled { color: var(--text-3); cursor: default; }
 .topic-btn {
   flex-shrink: 0;
 }

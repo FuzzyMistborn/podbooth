@@ -612,6 +612,10 @@ function attachRoomEvents() {
       }
     }
 
+    if (msg.type === 'sync_beep' && !IS_HOST) {
+      scheduleSyncBeep(msg.at_ms);
+    }
+
     if (msg.type === 'recording_stopped' && !IS_HOST) {
       await stopLocalRecordingAndUpload();
     }

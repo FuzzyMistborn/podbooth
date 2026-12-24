@@ -129,6 +129,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, b"not found", "text/plain")
             return self._send(200, target.read_bytes(), MIME.get(target.suffix, "application/octet-stream"))
 
+        if path == "/api/upload/time":
+            return self._json({"server_ms": time.time() * 1000})
         if path == f"/api/session/{SID}/status":
             return self._json({"recording": state["recording"], "ended": state["ended"], "participants": []})
         if path == f"/api/session/{SID}/pending-guests":
