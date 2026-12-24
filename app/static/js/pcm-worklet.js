@@ -10,10 +10,12 @@ const BEEP_AMPLITUDE = 0.5;
 class PCMCapture extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.beepFrame = null; // context frame the next sync beep starts on
+    this.beepFrames = []; // context frames the pending sync beeps start on
     this.port.onmessage = e => {
       if (e.data?.type === 'beep') {
-        this.beepFrame = Math.round(e.data.at_time * sampleRate);
+        this.beepFrames.push(Math.round(e.data.at_time * sampleRate));
+      } else if (e.data?.type === 'cancel_beeps') {
+        this.beepFrames = [];
       }
       if (e.data?.type === 'drain') {
         // Echo back so the main thread knows all prior audio-frame messages
@@ -54,21 +56,21 @@ class PCMCapture extends AudioWorkletProcessor {
     return true; // keep processor alive
   }
 
-  // Writes any beep samples falling in this block, then hands it over. `beep`
-  // is the [from, to) range written, so muting can leave it in place.
+  // Writes any beep samples falling in this block, then hands it over. `beeps`
+  // lists the [from, to) ranges written, so muting can leave them in place.
   _post(mono) {
     const message = [mono];
-    if (this.beepFrame != null) {
-      const length = Math.round(BEEP_SECONDS * sampleRate);
-      const from = Math.max(0, this.beepFrame - currentFrame);
-      const to = Math.min(mono.length, this.beepFrame + length - currentFrame);
+    const length = Math.round(BEEP_SECONDS * sampleRate);
+    for (const start of this.beepFrames) {
+      const from = Math.max(0, start - currentFrame);
+      const to = Math.min(mono.length, start + length - currentFrame);
       for (let i = from; i < to; i++) {
-        const t = (currentFrame + i - this.beepFrame) / sampleRate;
+        const t = (currentFrame + i - start) / sampleRate;
         mono[i] = BEEP_AMPLITUDE * Math.sin(2 * Math.PI * BEEP_HZ * t);
       }
-      if (to > from) message.beep = [from, to];
-      if (currentFrame + mono.length >= this.beepFrame + length) this.beepFrame = null;
+      if (to > from) (message.beeps ||= []).push([from, to]);
     }
+    this.beepFrames = this.beepFrames.filter(start => currentFrame + mono.length < start + length);
     this.port.postMessage(message, [mono.buffer]);
   }
 }

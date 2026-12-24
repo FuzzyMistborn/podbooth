@@ -292,7 +292,8 @@ def _build_export_cmd(
 
     # Track 0: mixed audio from all speakers
     audio_refs = "".join(f"[m{i}]" for i in range(n))
-    fc.append(f"{audio_refs}amix=inputs={n}:normalize=0[aout]")
+    # The limiter catches peaks where voices (or everyone's sync beep) add up.
+    fc.append(f"{audio_refs}amix=inputs={n}:normalize=0,alimiter=limit=0.9:level=false[aout]")
 
     cmd += ["-filter_complex", ";".join(fc)]
     cmd += ["-map", "[vout]", "-map", "[aout]"]
