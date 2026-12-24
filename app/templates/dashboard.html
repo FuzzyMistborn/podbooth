@@ -116,7 +116,7 @@
 
   <div class="session-list" id="session-list">
     {% for session in sessions %}
-    <div class="session-card {% if session.ended %}ended{% endif %}{% if wrap_busy.get(session.id) %} wrapping{% endif %}"
+    <div class="session-card {% if session.ended %}ended{% endif %}{% if wrap_locked.get(session.id) %} wrapping{% endif %}{% if wrap_pending.get(session.id) %} unfinished{% endif %}"
          id="card-{{ session.id }}"
          data-session-id="{{ session.id }}"
          data-host-token="{{ session.host_token }}"
@@ -230,16 +230,16 @@
       {% endif %}
 
       {% if session.ended %}
-      <div class="wrapup" id="wrapup-{{ session.id }}"{% if not wrap_busy.get(session.id) %} style="display:none"{% endif %}>
+      <div class="wrapup" id="wrapup-{{ session.id }}"{% if not wrap_pending.get(session.id) %} style="display:none"{% endif %}>
         <div class="wrapup-head">
-          <span class="wrapup-title">Wrapping up — files unlock when everyone has finished</span>
+          <span class="wrapup-title">{% if wrap_locked.get(session.id) %}Wrapping up — files unlock when everyone has finished{% else %}Some uploads didn’t finish — other files are available{% endif %}</span>
           <button class="btn-secondary btn-sm" onclick="reopenUploads('{{ session.id }}', this)" title="Give guests another 2 hours to finish uploading">Re-open uploads</button>
         </div>
         <ul class="wrapup-list">
           {% for p in wrap_up.get(session.id, []) %}
           <li class="wrapup-row" data-state="{{ p.state }}">
             <span class="wrapup-name">{{ p.participant }}</span>
-            <span class="wrapup-state">{{ {'uploading': 'Uploading', 'processing': 'Processing', 'stalled': 'No response', 'failed': 'Upload failed', 'idle': 'Done'}[p.state] }}{% if p.state == 'uploading' and p.fraction is not none %} · {{ (p.fraction * 100) | round | int }}%{% endif %}</span>
+            <span class="wrapup-state">{{ {'uploading': 'Uploading', 'processing': 'Processing', 'stalled': 'No response', 'failed': 'Upload failed', 'idle': 'Done'}[p.state] }}{% if p.state == 'uploading' and p.get('fraction') is not none %} · {{ (p.fraction * 100) | round | int }}%{% endif %}</span>
           </li>
           {% endfor %}
         </ul>
@@ -766,6 +766,8 @@ async function endSessionFromDashboard(sessionId, hostToken, btn) {
       if (up.length) msg = `${up.join(', ')} ${up.length > 1 ? 'are' : 'is'} still uploading. Ending now stops new uploads from being accepted after a 2-hour grace period, and anyone who closes their tab before finishing may lose their recording.\n\nEnd the session anyway?`;
       else if (proc.length) msg = `Still processing recordings for ${proc.join(', ')}. You can end now, but wait for processing to finish before exporting.\n\nEnd the session?`;
       else if (st.recording) msg = 'Recording is still running. Ending will stop it and participants will upload their recordings.\n\nEnd the session?';
+      const unfinished = unfinishedUploadNote(st.participants);
+      if (unfinished) msg = `${unfinished}\n\n${msg}`;
     }
   } catch (e) { /* warning is best-effort; fall back to the generic prompt */ }
   if (!confirm(msg)) { btn.disabled = false; return; }
@@ -1191,11 +1193,15 @@ async function pollWrapUp(card) {
     const r = await fetch(`/api/session/${sid}/wrap-up-status`, {headers: {'X-Host-Token': card.dataset.hostToken}});
     if (r.ok) {
       const st = await r.json();
-      if (!st.busy) { location.reload(); return; }   // everything landed: reload to show the final files
+      // Files stay locked only while something is still moving; a stalled or
+      // failed upload keeps the panel up but doesn't hold back everyone else's.
+      // Reload when the lock changes or everything has landed.
+      const locked = summarizeUploadStatus(st).active > 0;
+      if (!st.busy || locked !== card.classList.contains('wrapping')) { location.reload(); return; }
       renderWrapUp(card, st);
     }
   } catch (e) { /* transient; try again */ }
-  setTimeout(() => pollWrapUp(card), 4000);
+  setTimeout(() => pollWrapUp(card), card.classList.contains('wrapping') ? 4000 : 15000);
 }
 
 async function reopenUploads(sessionId, btn) {
@@ -1216,6 +1222,6 @@ async function reopenUploads(sessionId, btn) {
   }
 }
 
-document.querySelectorAll('.session-card.wrapping').forEach(card => setTimeout(() => pollWrapUp(card), 2000));
+document.querySelectorAll('.session-card.unfinished').forEach(card => setTimeout(() => pollWrapUp(card), 2000));
 </script>
 {% endblock %}

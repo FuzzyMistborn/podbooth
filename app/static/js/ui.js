@@ -1264,6 +1264,8 @@ async function endSession() {
       if (up.length) {
         msg = `${up.join(', ')} ${up.length > 1 ? 'are' : 'is'} still uploading. If they close their tab before it finishes they may lose their recording.\n\nEnd the session for everyone anyway?`;
       }
+      const unfinished = unfinishedUploadNote(st.participants);
+      if (unfinished) msg = `${unfinished}\n\n${msg}`;
     }
   } catch (e) {}
   if (!confirm(msg)) return;

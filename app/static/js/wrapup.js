@@ -16,6 +16,17 @@ function summarizeUploadStatus(st) {
   return { level: bad ? 'problem' : active ? 'busy' : 'idle', active, bad, total: ps.length };
 }
 
+// Extra End Session warning for uploads that stopped without finishing (the
+// "still uploading" prompts don't cover these). '' when there are none.
+function unfinishedUploadNote(participants) {
+  const names = (state) => (participants || []).filter(p => p.state === state).map(p => p.participant).join(', ');
+  const stalled = names('stalled'), failed = names('failed');
+  const notes = [];
+  if (stalled) notes.push(`No response from ${stalled} since their upload started — their recording may be incomplete.`);
+  if (failed) notes.push(`Upload failed for ${failed}.`);
+  return notes.join('\n');
+}
+
 function uploadStateText(p) {
   const base = UPLOAD_STATE_LABELS[p.state] || p.state;
   return p.state === 'uploading' && p.fraction != null ? `${base} · ${Math.round(p.fraction * 100)}%` : base;
