@@ -706,7 +706,11 @@ async def report_upload_progress(request: Request):
 
     def _num(v):
         return max(0, int(v)) if isinstance(v, (int, float)) and v == v else 0
-    directory = _resolve_participant_dir(session, participant, identity)
+    # Wrap-up status lists participants by directory, so an unfinished upload
+    # claims one now: otherwise a guest whose first chunk hasn't landed is
+    # invisible to the host.
+    resolve = _resolve_participant_dir if state == "idle" else participant_dir
+    directory = resolve(session, participant, identity)
     frac = data.get("fraction")
     _client_upload_state[str(directory)] = {
         "state": state,

@@ -54,6 +54,19 @@ describe('summarizeUploadStatus', () => {
   });
 });
 
+describe('unfinishedUploadNote', () => {
+  const p = (participant, state) => ({ participant, state });
+  it('names stalled and failed participants for the End Session prompt', () => {
+    const note = unfinishedUploadNote([p('Gus', 'stalled'), p('Cara', 'failed'), p('Hana', 'uploading')]);
+    expect(note).toMatch(/No response from Gus/);
+    expect(note).toMatch(/Upload failed for Cara/);
+    expect(note).not.toMatch(/Hana/);
+  });
+  it('is empty when nothing stopped short', () => {
+    expect(unfinishedUploadNote([p('Hana', 'idle'), p('Sam', 'processing')])).toBe('');
+  });
+});
+
 describe('uploadStateText', () => {
   it('shows a percentage only while uploading', () => {
     expect(uploadStateText({ state: 'uploading', fraction: 0.52 })).toBe('Uploading · 52%');

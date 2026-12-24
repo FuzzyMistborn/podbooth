@@ -461,7 +461,11 @@ async def dashboard(request: Request, _: None = Depends(require_host)):
         request, "dashboard.html",
         {
             "wrap_up": wrap_up,
-            "wrap_busy": {sid: any(p["state"] != "idle" for p in ps) for sid, ps in wrap_up.items()},
+            # Locked (files hidden) only while something is still moving. Stalled
+            # and failed uploads may never resolve, so they only keep the panel up.
+            "wrap_locked": {sid: any(p["state"] in ("uploading", "processing") for p in ps)
+                            for sid, ps in wrap_up.items()},
+            "wrap_pending": {sid: any(p["state"] != "idle" for p in ps) for sid, ps in wrap_up.items()},
             "sessions": sessions,
             "session_files": session_files,
             "retention_days": settings.retention_days,

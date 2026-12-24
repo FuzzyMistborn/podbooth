@@ -1,5 +1,6 @@
 """Host-only /wrap-up-status: who is mid-upload or still processing, so the
 End Session buttons can warn before ending."""
+import re
 import time
 
 import pytest
@@ -173,3 +174,52 @@ def test_reopen_restarts_expired_grace_window(full_client, recordings_dir):
     full_client.post(f"/api/session/{d['id']}/reopen-uploads", json={"host_token": d["host_token"]})
     upload._require_joined_participant(session, "Alice", "alice-id")  # now allowed
     assert _status(full_client, d).json()["uploads_open"] is True
+
+def test_heartbeat_alone_lists_a_guest_with_no_chunks_yet(full_client, recordings_dir):
+    from app.models import get_session
+    d, _ = _make(full_client, recordings_dir)
+    _joined(d, name="Gus", identity="gus-id")
+    assert _report(full_client, d, "uploading", participant="Gus", identity="gus-id").status_code == 200
+    rows = {p["participant"]: p["state"] for p in _status(full_client, d).json()["participants"]}
+    assert rows["Gus"] == "uploading"
+    assert (recordings_dir / get_session(d["id"]).dir_name / "Gus" / ".identity").read_text() == "gus-id"
+
+
+def test_idle_report_does_not_create_a_directory(full_client, recordings_dir):
+    from app.models import get_session
+    d, _ = _make(full_client, recordings_dir)
+    _joined(d, name="Gus", identity="gus-id")
+    _report(full_client, d, "idle", participant="Gus", identity="gus-id")
+    assert not (recordings_dir / get_session(d["id"]).dir_name / "Gus").exists()
+
+
+# ── Dashboard rendering of an ended session ─────────────────────────────────
+
+def _dashboard_card(full_client, d):
+    """The class list and HTML of the session's card on the real dashboard."""
+    from app.routers import dashboard
+    full_client.app.include_router(dashboard.router)
+    full_client.post(f"/api/session/{d['id']}/end", json={"host_token": d["host_token"]})
+    r = full_client.get("/dashboard")
+    assert r.status_code == 200
+    classes = re.search(r'<div class="(session-card[^"]*)"\s+id="card-' + re.escape(d["id"]), r.text).group(1)
+    return classes.split(), r.text
+
+
+def test_dashboard_renders_upload_known_only_from_chunk_activity(full_client, recordings_dir):
+    d, pdir = _make(full_client, recordings_dir)
+    upload._touch_upload(pdir)  # no heartbeat, so the row has no "fraction" key
+    classes, html = _dashboard_card(full_client, d)
+    assert "wrapping" in classes and ">Uploading<" in html
+
+
+@pytest.mark.parametrize("state", ["stalled", "failed"])
+def test_dashboard_does_not_lock_files_for_an_upload_that_stopped(full_client, recordings_dir, state):
+    d, pdir = _make(full_client, recordings_dir)
+    _joined(d)
+    _report(full_client, d, "error" if state == "failed" else "uploading")
+    if state == "stalled":
+        upload._client_upload_state[str(pdir)]["seen"] -= upload._CLIENT_HEARTBEAT_STALE_S + 1
+    classes, html = _dashboard_card(full_client, d)
+    assert "wrapping" not in classes and "unfinished" in classes
+    assert "other files are available" in html
