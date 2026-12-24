@@ -77,7 +77,7 @@ describe('scheduling', () => {
       ok: true, json: async () => ({ server_ms: performance.now() + 1_000_000 }),
     });
     await syncServerClock();
-    _cancelSyncBeeps(); // pending beeps are module state
+    globalThis._cancelSyncBeeps?.(); // pending beeps are module state
   });
   afterEach(() => vi.useRealTimers());
 
