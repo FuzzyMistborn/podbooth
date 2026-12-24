@@ -978,6 +978,8 @@ function setupControls() {
 
   const topicPopover = document.getElementById('topic-popover');
   const btnTopicStamp = document.getElementById('btn-topic-stamp');
+  document.getElementById('btn-sync-beep')?.addEventListener('click', () => sendSyncBeep());
+
   btnNewTopic?.addEventListener('click', e => {
     e.stopPropagation();
     const open = topicPopover?.classList.contains('open');
@@ -997,7 +999,7 @@ function setupControls() {
 
   if (IS_HOST) {
     btnRecord?.addEventListener('click', startRecording);
-    btnStopRec?.addEventListener('click', stopRecording);
+    btnStopRec?.addEventListener('click', stopRecordingWithBeep);
     btnEnd?.addEventListener('click', endSession);
     setupUploadsPanel();
     btnShowShare?.addEventListener('click', e => {

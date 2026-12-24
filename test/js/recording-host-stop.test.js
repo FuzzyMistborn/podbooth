@@ -61,6 +61,14 @@ describe('stopRecording (host): upload must not depend on the stop request/broad
     expect(calls).toEqual(['ui', 'upload']);
   });
 
+  it('the stop button is usable again while the upload is still running', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true })));
+    globalThis.waitForUploads = () => new Promise(() => {});
+    stopRecording();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(btnStopRec.disabled).toBe(false);
+  });
+
   it('re-enables the stop button even if the upload pass throws', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true })));
     globalThis.waitForUploads = async () => { throw new Error('boom'); };

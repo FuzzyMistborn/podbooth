@@ -599,7 +599,7 @@ function attachRoomEvents() {
     }
   });
 
-  room.on(RoomEvent.DataReceived, async (data) => {
+  room.on(RoomEvent.DataReceived, async (data, sender) => {
     let msg;
     try { msg = JSON.parse(new TextDecoder().decode(data)); } catch (e) { console.warn('DataReceived: failed to parse payload', e); return; }
 
@@ -610,6 +610,11 @@ function attachRoomEvents() {
           startLocalRecording();
         });
       }
+    }
+
+    // Host only: this one rewrites recorded audio.
+    if (msg.type === 'sync_beep' && !IS_HOST && sender && participantIsHost(sender)) {
+      scheduleSyncBeep(msg.at_ms);
     }
 
     if (msg.type === 'recording_stopped' && !IS_HOST) {
