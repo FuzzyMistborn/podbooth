@@ -303,6 +303,9 @@ async def obs_view(request: Request, session_id: str, host_token: str = ""):
 @router.get("/api/session/{session_id}/obs-token")
 @limiter.limit("20/minute")
 async def obs_token(request: Request, session_id: str, host_token: str = ""):
+    # Header rather than URL, so the token stays out of access logs. The query
+    # param is still accepted for OBS pages loaded before this changed.
+    host_token = request.headers.get("X-Host-Token", "") or host_token
     session = get_session(session_id)
     if not session or session.ended:
         raise HTTPException(status_code=404, detail="Session not found or ended")
@@ -317,6 +320,9 @@ async def obs_token(request: Request, session_id: str, host_token: str = ""):
         can_publish=False,
         can_subscribe=True,
         can_publish_data=False,
+        # Never announced to anyone else in the room, so studios and other OBS
+        # views don't show it as a participant.
+        hidden=True,
     )
     token = (
         AccessToken(settings.livekit_api_key, settings.livekit_api_secret)

@@ -437,7 +437,7 @@ async function init() {
 
     renderLocalParticipant();
     for (const p of room.remoteParticipants.values()) {
-      if (!p.identity.startsWith('obs-')) renderRemoteParticipant(p);
+      renderRemoteParticipant(p);
     }
     startLatencyMeasure();
   } catch (e) {
@@ -463,7 +463,6 @@ async function init() {
 
 function attachRoomEvents() {
   room.on(RoomEvent.ParticipantConnected, p => {
-    if (p.identity.startsWith('obs-')) return;
     showToast(`${labelFor(p)} joined`);
     renderRemoteParticipant(p);
     if (handRaised) {
@@ -478,7 +477,6 @@ function attachRoomEvents() {
   });
 
   room.on(RoomEvent.ParticipantDisconnected, async p => {
-    if (p.identity.startsWith('obs-')) return;
     showToast(`${labelFor(p)} left`);
     removeTile(`tile-${p.identity}`);
     removeTile(`tile-${p.identity}-screen`);
