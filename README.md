@@ -442,6 +442,7 @@ The host can stream the live video grid directly into OBS by adding a **Browser 
 1. In the studio, click **Share** → copy the **OBS Browser Source** URL
 2. In OBS, add a **Browser Source** and paste the URL
 3. Set the width/height to match your stream resolution (e.g. 1920×1080)
+   and check **Control audio via OBS**, so the participants' audio goes into the OBS mixer
 4. The page renders a clean, chrome-free grid — no controls, no header — and updates automatically as participants join, leave, or start screen sharing
 
 The OBS view joins the session as a silent observer (no camera or microphone) and is invisible to other participants. The link is tied to the host token and will not work for anyone who does not have it. Screen share tiles appear alongside camera tiles in the same grid.
